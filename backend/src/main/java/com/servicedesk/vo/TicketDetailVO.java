@@ -82,22 +82,26 @@ public class TicketDetailVO {
   /**
    * 客户快照。
    *
-   * @param id    客户 ID
-   * @param name  客户名
-   * @param phone 联系电话
+   * @param id      客户 ID
+   * @param name    客户名
+   * @param phone   联系电话，接口返回完整号码，由前端展示时脱敏
+   * @param level   客户等级：KEY / NORMAL，可为 null
+   * @param contact 联系人，可为 null
    */
-  public record CustomerBrief(Long id, String name, String phone) {
+  public record CustomerBrief(Long id, String name, String phone, String level, String contact) {
   }
 
   /**
    * 设备快照。
    *
-   * @param id          设备 ID
-   * @param model       设备型号
-   * @param serialNo    序列号
-   * @param warrantyEnd 保修到期日，可为 null
+   * @param id           设备 ID
+   * @param model        设备型号
+   * @param serialNo     序列号
+   * @param purchaseDate 购买日期，可为 null
+   * @param warrantyEnd  保修到期日，可为 null
    */
-  public record DeviceBrief(Long id, String model, String serialNo, LocalDate warrantyEnd) {
+  public record DeviceBrief(Long id, String model, String serialNo, LocalDate purchaseDate,
+      LocalDate warrantyEnd) {
   }
 
   /**

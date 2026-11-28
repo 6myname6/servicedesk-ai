@@ -126,10 +126,12 @@ public class TicketAssembler {
                 .status(ticket.getStatus())
                 .customer(customer == null ? null
                         : new TicketDetailVO.CustomerBrief(
-                                customer.getId(), customer.getName(), customer.getPhone()))
+                                customer.getId(), customer.getName(), customer.getPhone(),
+                                customer.getLevel(), customer.getContact()))
                 .device(device == null ? null
                         : new TicketDetailVO.DeviceBrief(
-                                device.getId(), device.getModel(), device.getSerialNo(), device.getWarrantyEnd()))
+                                device.getId(), device.getModel(), device.getSerialNo(),
+                                device.getPurchaseDate(), device.getWarrantyEnd()))
                 .reporter(reporter == null ? null
                         : new TicketDetailVO.UserBrief(reporter.getId(), reporter.getDisplayName()))
                 .assignee(assignee == null ? null

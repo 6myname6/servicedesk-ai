@@ -127,6 +127,26 @@ export function slaLevel(minutes, breached) {
 }
 
 /**
+ * 手机号 / 座机号脱敏。
+ *
+ * <p>接口返回完整号码，页面只展示前 3 位 + 后 4 位，中间固定 4 个星号；
+ * 长度不足 7 位时原样返回，避免把短号截成空串。</p>
+ *
+ * @param {string|null|undefined} phone 完整号码
+ * @returns {string} 脱敏结果，入参为空时返回 '—'
+ */
+export function maskPhone(phone) {
+  const value = String(phone || '').trim()
+  if (!value) {
+    return '—'
+  }
+  if (value.length < 7) {
+    return value
+  }
+  return `${value.slice(0, 3)}****${value.slice(-4)}`
+}
+
+/**
  * 格式化文件大小。
  *
  * @param {number} bytes 字节数

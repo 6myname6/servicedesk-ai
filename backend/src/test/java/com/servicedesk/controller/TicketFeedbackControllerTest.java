@@ -39,6 +39,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -48,8 +50,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>
  * 属于接口层测试：启动完整上下文，走真实拦截器与 MySQL，数据由用例自建并依赖
- * {@code @Transactional} 回滚。重点守住四件事：只有本人且已关闭才能评价（404 / 409）、
- * 一单一评、评分越界 400、其它角色一律 403。
+ * {@code @Transactional} 回滚。写接口重点守住四件事：只有本人且已关闭才能评价（404 / 409）、
+ * 一单一评、评分越界 400、其它角色一律 403；读接口（接口文档 2.7）守住未评价返回 null、
+ * 数据范围外统一 404。
  * </p>
  */
 @SpringBootTest
@@ -337,6 +340,117 @@ class TicketFeedbackControllerTest {
   }
 
   /**
+   * 查询评价：已评价工单返回 A.20 的五个字段。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：已评价返回分数与内容")
+  void shouldReturnFeedback() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterA.getId());
+    insertFeedback(ticket.getId(), 5, "响应很快，一次修好");
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(reporterA, Role.REPORTER)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(200))
+        .andExpect(jsonPath("$.data.ticketId").value(ticket.getId()))
+        .andExpect(jsonPath("$.data.score").value(5))
+        .andExpect(jsonPath("$.data.comment").value("响应很快，一次修好"))
+        .andExpect(jsonPath("$.data.createdAt").isNotEmpty());
+  }
+
+  /**
+   * 查询评价：未评价是合法状态，返回成功响应且 data 为 null。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：未评价返回 data=null")
+  void shouldReturnNullWhenNotRated() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterA.getId());
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(reporterA, Role.REPORTER)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(200))
+        .andExpect(jsonPath("$.data").value(nullValue()));
+  }
+
+  /**
+   * 查询评价：数据范围外与不存在统一 404，不通过 404 / 200 暴露工单存在。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：他人报修人返回 404")
+  void shouldReturn404WhenQueryOthersFeedback() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterB.getId());
+    insertFeedback(ticket.getId(), 4, "已处理");
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(reporterA, Role.REPORTER)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404))
+        .andExpect(jsonPath("$.message").value("工单不存在"));
+  }
+
+  /**
+   * 查询评价：管理员可读任意工单。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：管理员可读任意工单")
+  void shouldAllowAdminToQueryFeedback() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterB.getId());
+    insertFeedback(ticket.getId(), 3, "一般");
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(admin, Role.ADMIN)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.score").value(3));
+  }
+
+  /**
+   * 查询评价：被派工程师可读，其他工程师按数据范围 404。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：非被派工程师返回 404")
+  void shouldReturn404ForOtherEngineer() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterB.getId(), engineerA.getId(), teamA.getId());
+    insertFeedback(ticket.getId(), 5, "很好");
+    SysUser otherEngineer = insertUser(Role.ENGINEER, null);
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(engineerA, Role.ENGINEER)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.score").value(5));
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId())
+            .header("Authorization", bearerOf(otherEngineer, Role.ENGINEER)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404));
+  }
+
+  /**
+   * 查询评价：未登录先被鉴权拦截器拦下，返回 401。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("查询评价：未登录返回 401")
+  void shouldRejectAnonymousWhenQueryingFeedback() throws Exception {
+    Ticket ticket = insertTicket("CLOSED", reporterA.getId());
+
+    mockMvc.perform(get("/tickets/{id}/feedback", ticket.getId()))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(401));
+  }
+
+  /**
    * 构造评价请求体。
    *
    * @param score   评分
@@ -488,6 +602,19 @@ class TicketFeedbackControllerTest {
    * @return 插入后的工单实体
    */
   private Ticket insertTicket(String status, Long reporterId) {
+    return insertTicket(status, reporterId, null, null);
+  }
+
+  /**
+   * 直接插入一张工单，可指定处理人与团队。
+   *
+   * @param status     状态
+   * @param reporterId 报修人 ID
+   * @param assigneeId 处理人 ID，可为 null
+   * @param teamId     归属团队 ID，可为 null
+   * @return 插入后的工单实体
+   */
+  private Ticket insertTicket(String status, Long reporterId, Long assigneeId, Long teamId) {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = new Ticket();
     ticket.setTicketNo("TK" + System.nanoTime());
@@ -499,6 +626,8 @@ class TicketFeedbackControllerTest {
     ticket.setCustomerId(customer.getId());
     ticket.setDeviceId(device.getId());
     ticket.setReporterId(reporterId);
+    ticket.setAssigneeId(assigneeId);
+    ticket.setTeamId(teamId);
     ticket.setSlaPolicyId(policy.getId());
     ticket.setResponseDeadline(now.plusMinutes(30));
     ticket.setResolveDeadline(now.plusHours(4));
@@ -506,5 +635,23 @@ class TicketFeedbackControllerTest {
     ticket.setAiCorrected(0);
     ticketMapper.insert(ticket);
     return ticket;
+  }
+
+  /**
+   * 直接插入一条评价，绕过接口，用于造数。
+   *
+   * @param ticketId 工单 ID
+   * @param score    评分
+   * @param comment  评价内容，可为 null
+   * @return 插入后的评价实体
+   */
+  private TicketFeedback insertFeedback(Long ticketId, int score, String comment) {
+    TicketFeedback feedback = new TicketFeedback();
+    feedback.setTicketId(ticketId);
+    feedback.setScore(score);
+    feedback.setComment(comment);
+    feedback.setCreatedAt(LocalDateTime.now().withNano(0));
+    ticketFeedbackMapper.insert(feedback);
+    return feedback;
   }
 }

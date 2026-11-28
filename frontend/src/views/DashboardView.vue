@@ -1,21 +1,114 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
-import PrototypeBadge from '@/components/PrototypeBadge.vue'
 import SlaRemaining from '@/components/SlaRemaining.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import TrendChart from '@/components/TrendChart.vue'
 import UrgencyTag from '@/components/UrgencyTag.vue'
-import { demoDashboard } from '@/mock/prototype'
+import { getDashboard } from '@/api/dashboard'
 import { useAuthStore } from '@/stores/auth'
 import { STATUS_LABELS } from '@/utils/dict'
 
 const router = useRouter()
 const auth = useAuthStore()
 
-/** 工作台原型数据，接口就绪后改为按角色调用统计接口。 */
-const data = demoDashboard()
+/** 接口原始数据，加载完成前为 null。 */
+const raw = ref(null)
+/** 页面加载态。 */
+const loading = ref(true)
+/** 加载失败提示。 */
+const error = ref('')
+
+/**
+ * 把接口数据翻译成页面展示模型。
+ *
+ * <p>接口只返回语义数据，卡片的文案、图标与颜色在前端维护；
+ * 服务端已按角色裁剪范围，这里不再做数据过滤。</p>
+ *
+ * @param {object|null} payload 附录 A.22 的响应
+ * @returns {object} 工作台展示模型
+ */
+function toView(payload) {
+  const kpis = payload?.kpis
+  const rate = kpis?.slaRate
+  const today = kpis?.resolvedToday || 0
+  const yesterday = kpis?.resolvedYesterday || 0
+  const diff = today - yesterday
+  const resolvedDelta = diff === 0 ? '与昨日持平' : diff > 0 ? `较昨日 +${diff}` : `较昨日 ${diff}`
+  return {
+    kpis: [
+      {
+        key: 'pending',
+        label: '待处理工单',
+        value: kpis?.pendingCount ?? 0,
+        unit: '单',
+        delta: `今日新增 ${kpis?.newToday ?? 0} 单`,
+        tone: 'primary',
+        icon: 'Tickets'
+      },
+      {
+        key: 'dueSoon',
+        label: '即将超时 / 已超时',
+        value: (kpis?.dueSoonCount ?? 0) + (kpis?.breachedCount ?? 0),
+        unit: '单',
+        delta: `其中 ${kpis?.breachedCount ?? 0} 单已超时`,
+        tone: 'danger',
+        icon: 'AlarmClock'
+      },
+      {
+        key: 'resolved',
+        label: '今日解决',
+        value: today,
+        unit: '单',
+        delta: resolvedDelta,
+        tone: 'success',
+        icon: 'CircleCheck'
+      },
+      {
+        key: 'sla',
+        label: 'SLA 达成率',
+        value: rate === null || rate === undefined ? '—' : (rate * 100).toFixed(1),
+        unit: rate === null || rate === undefined ? '' : '%',
+        delta:
+          kpis?.slaTotalCount > 0
+            ? `本月 ${kpis.slaMetCount} / ${kpis.slaTotalCount}`
+            : '本月暂无已解决工单',
+        tone: 'purple',
+        icon: 'DataLine'
+      }
+    ],
+    slaAlerts: (payload?.slaAlerts || []).map((item) => ({
+      ...item,
+      assignee: item.assigneeName || '待派单'
+    })),
+    todos: payload?.todos || [],
+    trend: (payload?.trend || []).map((item) => ({
+      label: item.date.slice(5),
+      created: item.created,
+      resolved: item.resolved
+    })),
+    statusDistribution: payload?.statusDistribution || []
+  }
+}
+
+/** 页面展示模型；加载中或失败时返回空结构，避免模板取不到字段。 */
+const data = computed(() => toView(raw.value))
+
+/** 加载工作台数据。 */
+async function load() {
+  loading.value = true
+  error.value = ''
+  try {
+    raw.value = await getDashboard()
+  } catch (err) {
+    error.value = err?.message || '工作台加载失败，请稍后重试'
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
 
 /** 状态分布堆叠条的颜色，与 StatusTag 的语义保持一致。 */
 const STATUS_COLORS = {
@@ -63,7 +156,7 @@ const todayText = computed(() => {
 
 /** 状态分布总数，用于算堆叠条占比。 */
 const distributionTotal = computed(() =>
-  data.statusDistribution.reduce((sum, item) => sum + item.count, 0)
+  data.value.statusDistribution.reduce((sum, item) => sum + item.count, 0)
 )
 
 /**
@@ -91,6 +184,12 @@ function openTicket(id) {
 
 <template>
   <div class="dashboard">
+    <div v-if="loading" class="dashboard__state">正在加载工作台…</div>
+    <div v-else-if="error" class="dashboard__state">
+      <p>{{ error }}</p>
+      <el-button type="primary" plain @click="load">重新加载</el-button>
+    </div>
+    <template v-else>
     <section class="hello">
       <div class="hello__text">
         <h1>{{ greeting }}，{{ auth.user?.displayName || '同事' }}</h1>
@@ -100,7 +199,6 @@ function openTicket(id) {
           有 <strong>{{ data.kpis[1].value }}</strong> 张工单需要关注
         </p>
       </div>
-      <PrototypeBadge />
     </section>
 
     <!-- 顶部 KPI -->
@@ -232,6 +330,7 @@ function openTicket(id) {
         </ul>
       </section>
     </div>
+    </template>
   </div>
 </template>
 
@@ -240,6 +339,17 @@ function openTicket(id) {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.dashboard__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 80px 0;
+  color: var(--sd-text-muted);
+  font-size: 13px;
 }
 
 /* 问候 */

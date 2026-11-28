@@ -24,7 +24,8 @@ import com.servicedesk.entity.enums.Role;
  * 关键约束：
  * </p>
  * <ul>
- * <li>{@link Supervisor} 的团队集合为空，表示「什么都看不到」，绝不能被解释成「不限条件」；</li>
+ * <li>{@link Supervisor} 的团队集合为空时本团队工单不可见，但仍可通过
+ * {@link #allowsPendingPool()} 认领待派单池，不能解释成「不限条件」；</li>
  * <li>{@link #allows(Long, Long, Long)} 的入参必须来自数据库查出的工单行，不能来自请求参数；</li>
  * <li>四个实现互斥：管理员不持有任何身份字段，因此不存在「既全放开又限定某人」的非法组合。</li>
  * </ul>
@@ -45,6 +46,22 @@ public sealed interface TicketScope {
      * @return true 表示当前用户可见；参数为 null 时一律返回 false，不抛异常
      */
     boolean allows(Long reporterId, Long assigneeId, Long teamId);
+
+    /**
+     * 是否具备认领「待派单池」的资格。
+     *
+     * <p>
+     * 待派单池指 {@code NEW} 且 {@code team_id} 为空的工单：它们尚未归属任何团队，
+     * 按团队过滤谁都看不到，但派单正是给它们确定归属的动作。
+     * 只有主管返回 true；调用方还必须自行确认工单状态为 {@code NEW} 且团队为空，
+     * 本方法只表达角色能力，不看具体工单。
+     * </p>
+     *
+     * @return true 表示该范围可额外访问待派单池
+     */
+    default boolean allowsPendingPool() {
+        return false;
+    }
 
     /**
      * 把数据范围翻译成可下推到数据库的查询条件描述。
@@ -169,8 +186,8 @@ public sealed interface TicketScope {
      * 主管范围：可见本团队工单，团队范围来自 {@code team.supervisor_id = 当前用户}。
      *
      * <p>
-     * {@code teamIds} 为空集合是合法状态（该主管未管理任何团队），语义是「什么都看不到」，
-     * 不能跳过条件、也不能退化成全量可见。
+     * {@code teamIds} 为空集合是合法状态（该主管未管理任何团队），本团队工单不可见，
+     * 但仍可访问待派单池；不能跳过条件、也不能退化成全量可见。
      * </p>
      *
      * @param teamIds 我管理的团队 ID 集合，不可变、已去重；不允许为 null（调用方无团队时传空集合）
@@ -188,6 +205,16 @@ public sealed interface TicketScope {
         @Override
         public boolean allows(Long reporterId, Long assigneeId, Long teamId) {
             return teamId != null && teamIds.contains(teamId);
+        }
+
+        /**
+         * 主管可认领待派单池，与派单接口的范围保持一致。
+         *
+         * @return 恒为 true
+         */
+        @Override
+        public boolean allowsPendingPool() {
+            return true;
         }
 
         /**

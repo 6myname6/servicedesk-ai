@@ -31,6 +31,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -178,7 +179,10 @@ class TicketDetailControllerTest {
         .andExpect(jsonPath("$.data.ticketNo").value(ticket.getTicketNo()))
         .andExpect(jsonPath("$.data.status").value("NEW"))
         .andExpect(jsonPath("$.data.customer.name").value("九江精工机械"))
+        .andExpect(jsonPath("$.data.customer.level").value("NORMAL"))
+        .andExpect(jsonPath("$.data.customer.contact").value("张工"))
         .andExpect(jsonPath("$.data.device.model").value("AC-2000"))
+        .andExpect(jsonPath("$.data.device.purchaseDate").value("2024-03-18"))
         .andExpect(jsonPath("$.data.reporter.displayName").value(reporterA.getDisplayName()))
         .andExpect(jsonPath("$.data.assignee").value(nullValue()))
         .andExpect(jsonPath("$.data.team").value(nullValue()))
@@ -231,16 +235,18 @@ class TicketDetailControllerTest {
   }
 
   /**
-   * 主管能看本团队工单，但看不到 team_id 为空的待派单工单——过渡口径只放给列表。
+   * 主管能看本团队工单与待派单池；其他团队的单仍 404。
    *
    * @throws Exception MockMvc 调用异常
    */
   @Test
-  @DisplayName("数据范围：主管看本团队，待派单工单详情 404")
+  @DisplayName("数据范围：主管看本团队与待派单池，跨团队 404")
   void shouldLimitDetailToTeamForSupervisor() throws Exception {
     Ticket inTeam = insertTicket("IN_PROGRESS", reporterB.getId(), engineerA.getId(), teamA.getId(),
         LocalDateTime.now().plusMinutes(30), LocalDateTime.now().plusHours(4));
     Ticket pending = insertTicket("NEW", reporterB.getId(), null, null,
+        LocalDateTime.now().plusMinutes(30), LocalDateTime.now().plusHours(4));
+    Ticket otherTeam = insertTicket("NEW", reporterB.getId(), engineerB.getId(), teamB.getId(),
         LocalDateTime.now().plusMinutes(30), LocalDateTime.now().plusHours(4));
 
     mockMvc.perform(get("/tickets/{id}", inTeam.getId())
@@ -249,6 +255,12 @@ class TicketDetailControllerTest {
         .andExpect(jsonPath("$.data.team.name").value(teamA.getName()));
 
     mockMvc.perform(get("/tickets/{id}", pending.getId())
+            .header("Authorization", bearerOf(supervisorA, Role.SUPERVISOR)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("NEW"))
+        .andExpect(jsonPath("$.data.assignee").value(nullValue()));
+
+    mockMvc.perform(get("/tickets/{id}", otherTeam.getId())
             .header("Authorization", bearerOf(supervisorA, Role.SUPERVISOR)))
         .andExpect(status().isNotFound());
   }
@@ -455,6 +467,7 @@ class TicketDetailControllerTest {
   private Customer insertCustomer(String name) {
     Customer entity = new Customer();
     entity.setName(name);
+    entity.setContact("张工");
     entity.setPhone("0792-0000000");
     entity.setLevel("NORMAL");
     customerMapper.insert(entity);
@@ -473,6 +486,7 @@ class TicketDetailControllerTest {
     entity.setCustomerId(customerId);
     entity.setModel("AC-2000");
     entity.setSerialNo(serialNo);
+    entity.setPurchaseDate(LocalDate.of(2024, 3, 18));
     entity.setStatus(DeviceStatus.ACTIVE.name());
     deviceMapper.insert(entity);
     return entity;

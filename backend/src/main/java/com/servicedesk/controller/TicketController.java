@@ -178,6 +178,23 @@ public class TicketController {
   }
 
   /**
+   * 查询工单评价。
+   *
+   * <p>
+   * 不限制角色：与详情一致，能不能看由业务层按数据范围判定，越权返回 404。
+   * 未评价返回成功响应且 {@code data=null}，不是 404。
+   * </p>
+   *
+   * @param id 工单 ID
+   * @return 评价，见接口文档 2.7；未评价时为 null
+   */
+  @GetMapping("/{id}/feedback")
+  public Result<TicketFeedbackVO> getFeedback(@PathVariable Long id) {
+    log.debug("收到工单评价查询请求, ticketId={}", id);
+    return Result.success(ticketService.getFeedback(id));
+  }
+
+  /**
    * 派单：把 NEW 工单指派给工程师。
    *
    * <p>

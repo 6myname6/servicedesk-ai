@@ -215,13 +215,13 @@ class TicketListControllerTest {
   }
 
   /**
-   * 主管只看到本团队工单；未派单（team_id 为空）的单不属于任何团队，主管看不到。
+   * 主管看到本团队工单，以及 NEW 且 team_id 为空的待派单池；其他团队的单不可见。
    *
    * @throws Exception MockMvc 调用异常
    */
   @Test
-  @DisplayName("数据范围：主管只看本团队，未派单的不在范围内")
-  void shouldPageSupervisorTeamTickets() throws Exception {
+  @DisplayName("数据范围：主管看本团队 + 待派单池")
+  void shouldPageSupervisorTeamTicketsAndPendingPool() throws Exception {
     insertTicket("团队 A 单", "IN_PROGRESS", "P2", "SOFTWARE",
         customerA.getId(), null, reporterA.getId(), engineerA.getId(), teamA.getId(),
         baseTime.plusHours(3), LocalDateTime.now().plusHours(8));
@@ -238,9 +238,10 @@ class TicketListControllerTest {
     mockMvc.perform(get("/tickets")
             .header("Authorization", bearerOf(supervisorA, Role.SUPERVISOR)))
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$.data.total").value(2))
-        .andExpect(jsonPath("$.data.records[0].title").value("团队 A 单"))
-        .andExpect(jsonPath("$.data.records[1].title").value("团队 A 单 2"));
+        .andExpect(jsonPath("$.data.total").value(3))
+        .andExpect(jsonPath("$.data.records[0].title").value("未派单"))
+        .andExpect(jsonPath("$.data.records[1].title").value("团队 A 单"))
+        .andExpect(jsonPath("$.data.records[2].title").value("团队 A 单 2"));
   }
 
   /**

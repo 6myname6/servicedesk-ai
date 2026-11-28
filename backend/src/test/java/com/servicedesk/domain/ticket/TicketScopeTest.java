@@ -138,6 +138,19 @@ class TicketScopeTest {
   }
 
   /**
+   * 只有主管具备待派单池访问资格；主管即使未管理任何团队也保留该资格。
+   */
+  @Test
+  @DisplayName("待派单池：仅 SUPERVISOR 允许，空团队仍允许")
+  void shouldAllowPendingPoolOnlyForSupervisor() {
+    assertThat(TicketScope.of(Role.SUPERVISOR, USER_ID, List.of()).allowsPendingPool()).isTrue();
+    assertThat(TicketScope.of(Role.SUPERVISOR, USER_ID, List.of(TEAM_ID)).allowsPendingPool()).isTrue();
+    assertThat(TicketScope.of(Role.REPORTER, USER_ID, null).allowsPendingPool()).isFalse();
+    assertThat(TicketScope.of(Role.ENGINEER, USER_ID, null).allowsPendingPool()).isFalse();
+    assertThat(TicketScope.of(Role.ADMIN, null, null).allowsPendingPool()).isFalse();
+  }
+
+  /**
    * 范围对象必须持有集合的不可变副本。
    *
    * <p>

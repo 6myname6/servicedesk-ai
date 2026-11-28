@@ -45,6 +45,7 @@ import com.servicedesk.service.support.TicketAttachEventWriter;
 import com.servicedesk.service.support.TicketAttachmentLinker;
 import com.servicedesk.service.support.TicketNoGenerator;
 import com.servicedesk.service.support.TicketScopeResolver;
+import com.servicedesk.service.support.TicketScopeQueryApplier;
 import com.servicedesk.service.support.SlaDeadlinePublisher;
 import com.servicedesk.vo.SlaStatusVO;
 import com.servicedesk.vo.TicketDetailVO;
@@ -393,6 +394,31 @@ public class TicketServiceImpl implements TicketService {
         log.info("工单评价成功, ticketId={}, feedbackId={}, score={}, operatorId={}",
                 id, feedback.getId(), feedback.getScore(), operator.id());
         return toFeedbackVO(feedback);
+    }
+
+    /**
+     * 查询工单评价。
+     *
+     * <p>
+     * 先做数据范围判定再查评价：判定顺序反过来，就会通过「能查到评价」确认工单存在，
+     * 与越权统一 404 的口径冲突。未评价是合法状态，返回 null 而不是 404。
+     * </p>
+     *
+     * @param id 工单 ID
+     * @return 评价；未评价时返回 null
+     * @throws BusinessException 工单不存在或不在当前用户数据范围内时抛出 404
+     */
+    @Override
+    public TicketFeedbackVO getFeedback(Long id) {
+        LoginUser operator = UserContext.getRequired();
+        TicketScope scope = ticketScopeResolver.resolve(operator);
+        ticketAccessGuard.requireVisible(id, scope, operator);
+
+        TicketFeedback feedback = ticketFeedbackMapper.selectOne(
+                Wrappers.<TicketFeedback>lambdaQuery().eq(TicketFeedback::getTicketId, id));
+        log.debug("查询工单评价, ticketId={}, operatorId={}, rated={}",
+                id, operator.id(), feedback != null);
+        return feedback == null ? null : toFeedbackVO(feedback);
     }
 
     /**
@@ -794,34 +820,13 @@ public class TicketServiceImpl implements TicketService {
     }
 
     /**
-     * 把数据范围下推为查询条件。
-     *
-     * <p>
-     * 主管的团队集合为空时必须拼恒假条件：跳过条件会让主管看到全量工单，
-     * 用 {@code IN ()} 则是非法 SQL，因此在没有团队时显式写 {@code 1 = 0}。
-     * </p>
+     * 把数据范围下推为查询条件，规则统一收敛到 {@link TicketScopeQueryApplier}。
      *
      * @param wrapper 查询包装器
      * @param scope   数据范围
      */
     private void applyScope(LambdaQueryWrapper<Ticket> wrapper, TicketScope scope) {
-        TicketScope.Visibility visibility = scope.visibility();
-        if (visibility.unrestricted()) {
-            return;
-        }
-        if (visibility.reporterId() != null) {
-            wrapper.eq(Ticket::getReporterId, visibility.reporterId());
-            return;
-        }
-        if (visibility.assigneeId() != null) {
-            wrapper.eq(Ticket::getAssigneeId, visibility.assigneeId());
-            return;
-        }
-        if (visibility.teamIds().isEmpty()) {
-            wrapper.apply("1 = 0");
-            return;
-        }
-        wrapper.in(Ticket::getTeamId, visibility.teamIds());
+        TicketScopeQueryApplier.apply(wrapper, scope);
     }
 
     /**

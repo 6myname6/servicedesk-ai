@@ -44,165 +44,58 @@ function offsetTime(minutes) {
 }
 
 /**
- * 生成近 N 天的「MM-DD」标签。
+ * AI 知识建议原型数据。
  *
- * @param {number} count 天数
- * @returns {string[]} 由早到晚的日期标签
- */
-function recentDayLabels(count) {
-  const labels = []
-  for (let i = count - 1; i >= 0; i -= 1) {
-    const date = new Date()
-    date.setDate(date.getDate() - i)
-    labels.push(`${pad(date.getMonth() + 1)}-${pad(date.getDate())}`)
-  }
-  return labels
-}
-
-/**
- * 工作台原型数据。
+ * <p>接口 7.2 本期未实现，工单详情页只展示这一块原型数据，并挂「原型示例数据」徽标；
+ * 接口就绪后删除本函数。</p>
  *
- * @returns {{kpis: object[], slaAlerts: object[], todos: object[], trend: object[], statusDistribution: object[]}}
- *          工作台各区块数据
+ * @returns {object[]} 建议列表，含标题、片段、来源与相似度
  */
-export function demoDashboard() {
-  return {
-    kpis: [
-      {
-        key: 'pending',
-        label: '待处理工单',
-        value: 18,
-        unit: '单',
-        delta: '今日新增 3 单',
-        tone: 'primary',
-        icon: 'Tickets'
-      },
-      {
-        key: 'dueSoon',
-        label: '即将超时 / 已超时',
-        value: 4,
-        unit: '单',
-        delta: '其中 2 单已超时',
-        tone: 'danger',
-        icon: 'AlarmClock'
-      },
-      {
-        key: 'resolved',
-        label: '今日解决',
-        value: 12,
-        unit: '单',
-        delta: '较昨日 +2',
-        tone: 'success',
-        icon: 'CircleCheck'
-      },
-      {
-        key: 'sla',
-        label: 'SLA 达成率',
-        value: 96.4,
-        unit: '%',
-        delta: '本月 182 / 189',
-        tone: 'purple',
-        icon: 'DataLine'
-      }
-    ],
-    slaAlerts: [
-      {
-        id: 1042,
-        ticketNo: 'TK20261121000042',
-        title: '产线扫码枪无法连接 MES，影响装配工位报工',
-        urgency: 'P1',
-        status: 'IN_PROGRESS',
-        assignee: '陈立',
-        remainingMinutes: 68,
-        deadline: offsetTime(68)
-      },
-      {
-        id: 1039,
-        ticketNo: 'TK20261121000039',
-        title: '财务共享中心打印机频繁卡纸',
-        urgency: 'P2',
-        status: 'IN_PROGRESS',
-        assignee: '王敏',
-        remainingMinutes: 26,
-        deadline: offsetTime(26)
-      },
-      {
-        id: 1035,
-        ticketNo: 'TK20261121000035',
-        title: '仓库 PDA 无法登录 WMS 系统',
-        urgency: 'P1',
-        status: 'ACCEPTED',
-        assignee: '刘海',
-        remainingMinutes: 12,
-        deadline: offsetTime(12)
-      },
-      {
-        id: 1031,
-        ticketNo: 'TK20261121000031',
-        title: '会议室投屏器无信号输出',
-        urgency: 'P2',
-        status: 'NEW',
-        assignee: '待派单',
-        remainingMinutes: -18,
-        deadline: offsetTime(-18)
-      },
-      {
-        id: 1027,
-        ticketNo: 'TK20261120000027',
-        title: 'ERP 客户端打开采购单时报错 500',
-        urgency: 'P1',
-        status: 'IN_PROGRESS',
-        assignee: '陈立',
-        remainingMinutes: -46,
-        deadline: offsetTime(-46)
-      }
-    ],
-    todos: [
-      {
-        id: 1042,
-        ticketNo: 'TK20261121000042',
-        title: '产线扫码枪无法连接 MES',
-        urgency: 'P1',
-        meta: '客户等待现场处理 · 陈立'
-      },
-      {
-        id: 1046,
-        ticketNo: 'TK20261121000046',
-        title: '新员工笔记本装机与域账号开通',
-        urgency: 'P3',
-        meta: '计划今日 16:00 上门'
-      },
-      {
-        id: 1044,
-        ticketNo: 'TK20261121000044',
-        title: '考勤机数据同步延迟 2 小时',
-        urgency: 'P2',
-        meta: '需确认网络策略变更窗口'
-      },
-      {
-        id: 1030,
-        ticketNo: 'TK20261120000030',
-        title: '客服耳机通话杂音',
-        urgency: 'P3',
-        meta: '备件已到货，等待客户确认时间'
-      }
-    ],
-    trend: recentDayLabels(7).map((label, index) => {
-      const created = [14, 18, 11, 22, 16, 9, 13][index]
-      const resolved = [11, 15, 13, 19, 17, 10, 12][index]
-      return { label, created, resolved }
-    }),
-    statusDistribution: [
-      { status: 'NEW', count: 5 },
-      { status: 'ASSIGNED', count: 4 },
-      { status: 'ACCEPTED', count: 3 },
-      { status: 'IN_PROGRESS', count: 9 },
-      { status: 'RESOLVED', count: 7 },
-      { status: 'CLOSED', count: 6 },
-      { status: 'REJECTED', count: 2 },
-      { status: 'CANCELLED', count: 1 }
-    ]
-  }
+export function demoAiSuggestions() {
+  return [
+    {
+      id: 1,
+      title: 'DS2208 驱动安装与 USB 转串口排查',
+      snippet:
+        '设备管理器出现黄色感叹号时，先卸载旧驱动并重启，再安装 Zebra CDC 驱动 3.4.0；确认 USB 端口供电正常。',
+      source: '知识库 / 扫码设备 / DS2208 故障排查',
+      similarity: 0.94,
+      adopted: false
+    },
+    {
+      id: 2,
+      title: 'MES 条码回传失败的常见原因',
+      snippet:
+        '依次检查扫码枪键盘口模式、MES 采集服务状态、工位终端网络策略；三者任一异常都会出现「能扫不能报工」。',
+      source: '知识库 / MES / 条码采集',
+      similarity: 0.89,
+      adopted: false
+    },
+    {
+      id: 3,
+      title: '扫码枪替换作业指导书',
+      snippet: '备用设备替换前先导出配置条码，替换后需重新扫描工位绑定条码，避免上报到错误工位。',
+      source: '知识库 / 设备运维 / 备件替换',
+      similarity: 0.81,
+      adopted: false
+    },
+    {
+      id: 4,
+      title: 'P1 工单停线时长与升级规则',
+      snippet: 'P1 工单解决时限 4 小时，剩余 60 分钟时系统自动升级并通知团队主管。',
+      source: '知识库 / SLA / 升级规则',
+      similarity: 0.72,
+      adopted: false
+    },
+    {
+      id: 5,
+      title: '现场服务安全与静电防护',
+      snippet: '进入产线需佩戴防静电手环，插拔 USB 设备前先断开终端电源，避免主板静电击穿。',
+      source: '知识库 / 现场规范 / 安全作业',
+      similarity: 0.66,
+      adopted: false
+    }
+  ]
 }
 
 /**
@@ -319,50 +212,7 @@ export function demoTicketDetail(id) {
         internal: true
       }
     ],
-    aiSuggestions: [
-      {
-        id: 1,
-        title: 'DS2208 驱动安装与 USB 转串口排查',
-        snippet:
-          '设备管理器出现黄色感叹号时，先卸载旧驱动并重启，再安装 Zebra CDC 驱动 3.4.0；确认 USB 端口供电正常。',
-        source: '知识库 / 扫码设备 / DS2208 故障排查',
-        similarity: 0.94,
-        adopted: false
-      },
-      {
-        id: 2,
-        title: 'MES 条码回传失败的常见原因',
-        snippet:
-          '依次检查扫码枪键盘口模式、MES 采集服务状态、工位终端网络策略；三者任一异常都会出现「能扫不能报工」。',
-        source: '知识库 / MES / 条码采集',
-        similarity: 0.89,
-        adopted: false
-      },
-      {
-        id: 3,
-        title: '扫码枪替换作业指导书',
-        snippet: '备用设备替换前先导出配置条码，替换后需重新扫描工位绑定条码，避免上报到错误工位。',
-        source: '知识库 / 设备运维 / 备件替换',
-        similarity: 0.81,
-        adopted: false
-      },
-      {
-        id: 4,
-        title: 'P1 工单停线时长与升级规则',
-        snippet: 'P1 工单解决时限 4 小时，剩余 60 分钟时系统自动升级并通知团队主管。',
-        source: '知识库 / SLA / 升级规则',
-        similarity: 0.72,
-        adopted: false
-      },
-      {
-        id: 5,
-        title: '现场服务安全与静电防护',
-        snippet: '进入产线需佩戴防静电手环，插拔 USB 设备前先断开终端电源，避免主板静电击穿。',
-        source: '知识库 / 现场规范 / 安全作业',
-        similarity: 0.66,
-        adopted: false
-      }
-    ],
+    aiSuggestions: demoAiSuggestions(),
     rating: null
   }
 }

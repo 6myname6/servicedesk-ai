@@ -125,6 +125,24 @@ public interface TicketService {
   TicketFeedbackVO feedback(Long id, TicketFeedbackRequest request);
 
   /**
+   * 查询工单评价（接口文档 2.7）。
+   *
+   * <p>
+   * 事务边界：只读，不加事务。先按数据范围确认工单可见（越权与不存在统一 404），
+   * 再按 {@code ticket_id} 查评价；未评价返回 null，不是 404。
+   * </p>
+   *
+   * <p>
+   * 幂等性：纯查询，不写数据，也不重复写 {@code FEEDBACK} 事件。
+   * </p>
+   *
+   * @param id 工单 ID
+   * @return 评价；未评价时返回 null
+   * @throws BusinessException 工单不存在或不在当前用户数据范围内时抛出 404
+   */
+  TicketFeedbackVO getFeedback(Long id);
+
+  /**
    * 派单（F-01）。
    *
    * <p>

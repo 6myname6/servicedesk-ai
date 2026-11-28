@@ -1,35 +1,70 @@
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 import PrototypeBadge from '@/components/PrototypeBadge.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import UrgencyTag from '@/components/UrgencyTag.vue'
-import { demoTicketDetail } from '@/mock/prototype'
+import {
+  addTicketComment,
+  assignTicket,
+  cancelTicket,
+  getTicketDetail,
+  getTicketEvents,
+  getTicketFeedback,
+  listAssignableEngineers,
+  submitTicketFeedback,
+  transitionTicket
+} from '@/api/tickets'
+import { slaApi } from '@/api/sla'
+import { demoAiSuggestions } from '@/mock/prototype'
+import { useAuthStore } from '@/stores/auth'
 import {
   CATEGORY_LABELS,
+  EVENT_LABELS,
   LEVEL_LABELS,
+  ROLE_LABELS,
   STATUS_LABELS,
-  STATUS_OPTIONS,
-  TERMINAL_STATUSES,
-  WARRANTY_STATUS_LABELS
+  TERMINAL_STATUSES
 } from '@/utils/dict'
-import { formatDateTime, formatFileSize, formatMinutes, parseDateTime } from '@/utils/format'
+import {
+  formatDate,
+  formatDateTime,
+  formatFileSize,
+  formatMinutes,
+  maskPhone,
+  parseDateTime
+} from '@/utils/format'
 
 /**
- * 工单详情：状态操作的全部动作定义。
+ * 状态操作定义：角色限制与后端开发文档 7.11 / 7.12 / 7.13 一致。
  *
- * <p>target 取自开发文档 7.13 的五动作状态机，原型只做本页状态与时间线的本地变更。</p>
+ * <p>前端只负责隐藏不可用入口，最终权限与状态可达性仍由后端判定。</p>
  */
 const ACTIONS = {
-  dispatch: { label: '派单', target: 'ASSIGNED', type: 'primary' },
-  accept: { label: '接单', target: 'ACCEPTED', type: 'primary' },
-  start: { label: '开始处理', target: 'IN_PROGRESS', type: 'primary' },
-  resolve: { label: '解决', target: 'RESOLVED', type: 'success' },
-  close: { label: '验收通过', target: 'CLOSED', type: 'success' },
-  reject: { label: '验收不通过', target: 'REJECTED', type: 'danger' },
-  cancel: { label: '取消工单', target: 'CANCELLED', type: 'danger' }
+  dispatch: { label: '派单', target: 'ASSIGNED', type: 'primary', roles: ['SUPERVISOR', 'ADMIN'] },
+  accept: { label: '接单', target: 'ACCEPTED', type: 'primary', roles: ['ENGINEER'] },
+  start: { label: '开始处理', target: 'IN_PROGRESS', type: 'primary', roles: ['ENGINEER'] },
+  resolve: { label: '解决', target: 'RESOLVED', type: 'success', roles: ['ENGINEER'] },
+  close: {
+    label: '验收通过',
+    target: 'CLOSED',
+    type: 'success',
+    roles: ['REPORTER', 'SUPERVISOR', 'ADMIN']
+  },
+  reject: {
+    label: '验收不通过',
+    target: 'REJECTED',
+    type: 'danger',
+    roles: ['REPORTER', 'SUPERVISOR', 'ADMIN']
+  },
+  cancel: {
+    label: '取消工单',
+    target: 'CANCELLED',
+    type: 'danger',
+    roles: ['REPORTER', 'SUPERVISOR', 'ADMIN']
+  }
 }
 
 /** 各状态可执行的动作，顺序即按钮顺序。 */
@@ -39,78 +74,195 @@ const STATUS_ACTIONS = {
   ACCEPTED: ['start', 'cancel'],
   IN_PROGRESS: ['resolve', 'cancel'],
   RESOLVED: ['close', 'reject'],
-  // 三个终态没有出边；不通过后只能新建工单
   CLOSED: [],
   REJECTED: [],
   CANCELLED: []
 }
 
-/** 页面标题与单号来源；接口就绪后改为 GET /tickets/{id}。 */
+/** 取消原因预置文案，取自开发文档 7.11.1，不属于接口契约。 */
+const CANCEL_REASONS = [
+  '客户自行恢复，无需上门',
+  '问题重复提交',
+  '信息填写有误，重新建单',
+  '客户取消服务',
+  '其他（自定义填写）'
+]
+
+/** 内部备注可写角色。 */
+const INTERNAL_ROLES = ['ENGINEER', 'SUPERVISOR', 'ADMIN']
+
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
 
-/** 工单详情数据。 */
-const ticket = ref(demoTicketDetail(route.params.id))
+/** 工单详情，加载完成前为 null。 */
+const ticket = ref(null)
+/** 时间线事件。 */
+const events = ref([])
+/** 工单评价，未评价为 null。 */
+const feedback = ref(null)
+/** 页面加载态。 */
+const loading = ref(true)
+/** 404 或加载失败时的空态文案。 */
+const loadError = ref('')
 
-/** 原型预览状态：允许切换以查看不同状态下的操作区。 */
-const previewStatus = ref(ticket.value.status)
-
-/** 处理记录输入。 */
-const draft = reactive({ content: '', internal: false })
-
-/** AI 建议的处理结果：id → adopted / ignored。 */
+/** AI 知识建议：接口 7.2 未实现，暂用原型数据。 */
+const aiSuggestions = ref(demoAiSuggestions())
+/** AI 建议处理结果：id → adopted / ignored。 */
 const suggestionState = reactive({})
-
 /** 是否展开全部 AI 建议。 */
 const showAllSuggestions = ref(false)
 
-/** 报修人评价。 */
+/** SLA 策略缓存，用于计算解决时钟进度条总时长。 */
+const slaPolicies = ref([])
+/** 策略是否已拉取，避免重复请求。 */
+let policiesLoaded = false
+
+/** 处理记录输入。 */
+const draft = reactive({ content: '', internal: false })
+/** 提交中的按钮状态。 */
+const submitting = reactive({ comment: false, feedback: false })
+/** 报修人评价表单。 */
 const rating = reactive({ score: 5, comment: '' })
 
-/** 当前状态可执行的动作列表。 */
-const availableActions = computed(() =>
-  (STATUS_ACTIONS[previewStatus.value] || []).map((key) => ({ key, ...ACTIONS[key] }))
-)
+/** 派单弹窗。 */
+const dispatchDialog = reactive({
+  visible: false,
+  loading: false,
+  engineers: [],
+  assigneeId: null,
+  comment: '',
+  submitting: false
+})
+
+/** 状态迁移弹窗。 */
+const transitionDialog = reactive({
+  visible: false,
+  action: null,
+  comment: '',
+  submitting: false
+})
+
+/** 取消工单弹窗。 */
+const cancelDialog = reactive({ visible: false, preset: '', custom: '', submitting: false })
+
+/** 当前状态。 */
+const status = computed(() => ticket.value?.status || '')
+
+/** 是否终态。 */
+const isTerminal = computed(() => TERMINAL_STATUSES.includes(status.value))
+
+/** 是否报修人：报修人不展示 SLA 双时钟与 AI 知识建议。 */
+const isReporter = computed(() => auth.role === 'REPORTER')
 
 /** 当前分类中文名。 */
-const categoryLabel = computed(() => CATEGORY_LABELS[ticket.value.category] || ticket.value.category)
-
-/** 客户等级中文名。 */
-const levelLabel = computed(() => LEVEL_LABELS[ticket.value.customer.level] || '普通客户')
-
-/** 设备保修状态中文名。 */
-const warrantyLabel = computed(
-  () => WARRANTY_STATUS_LABELS[ticket.value.device.warrantyStatus] || '未登记'
+const categoryLabel = computed(
+  () => CATEGORY_LABELS[ticket.value?.category] || ticket.value?.category || '—'
 )
 
-/** 首次响应耗时（分钟）。 */
+/** 客户等级中文名，缺失按普通客户展示。 */
+const levelLabel = computed(() => LEVEL_LABELS[ticket.value?.customer?.level] || '普通客户')
+
+/** 设备保修状态：由 warrantyEnd 推导，不新增后端字段。 */
+const warranty = computed(() => {
+  const end = parseDateTime(ticket.value?.device?.warrantyEnd)
+  if (!end) {
+    return { label: '未登记', warn: false }
+  }
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return end < today ? { label: '已过保', warn: true } : { label: '保修中', warn: false }
+})
+
+/** 响应耗时（分钟），未响应时为 null。 */
 const responseUsedMinutes = computed(() => {
-  const start = parseDateTime(ticket.value.createdAt)
-  const end = parseDateTime(ticket.value.sla.respondedAt)
+  const start = parseDateTime(ticket.value?.createdAt)
+  const end = parseDateTime(ticket.value?.sla?.firstResponseAt)
   if (!start || !end) {
     return null
   }
   return Math.max(0, Math.round((end.getTime() - start.getTime()) / 60000))
 })
 
-/** 解决时钟已消耗比例，用于进度条。 */
+/** 响应时钟展示。 */
+const responseState = computed(() => {
+  const sla = ticket.value?.sla
+  if (!sla) {
+    return { label: '无数据', cls: '', value: '—' }
+  }
+  if (sla.firstResponseAt) {
+    const used = responseUsedMinutes.value
+    return {
+      label: '已响应',
+      cls: 'sla-tag--met',
+      value: used === null ? '已响应' : `${used} 分钟响应`
+    }
+  }
+  return sla.responseBreached
+    ? { label: '已超时', cls: 'sla-tag--danger', value: formatMinutes(sla.responseRemainingMinutes) }
+    : { label: '计时中', cls: 'sla-tag--warning', value: formatMinutes(sla.responseRemainingMinutes) }
+})
+
+/** 解决时钟总时长：按 policyId 从策略列表取，取不到时不画进度条。 */
+const resolveTotalMinutes = computed(() => {
+  const policyId = ticket.value?.sla?.policyId
+  const policy = slaPolicies.value.find((item) => item.id === policyId)
+  return policy?.resolveMinutes || null
+})
+
+/** 解决时钟已消耗比例，取不到总时长时为 null。 */
 const resolvePercent = computed(() => {
-  const total = ticket.value.sla.resolveTotalMinutes
-  const remaining = ticket.value.sla.resolveRemaining
+  const total = resolveTotalMinutes.value
+  const remaining = ticket.value?.sla?.resolveRemainingMinutes
   if (!total || remaining === null || remaining === undefined) {
-    return 100
+    return null
   }
   return Math.min(100, Math.max(0, ((total - remaining) / total) * 100))
 })
 
-/** 是否终态：终态不再显示解决倒计时。 */
-const isTerminal = computed(() => TERMINAL_STATUSES.includes(previewStatus.value))
+/** 当前状态 + 角色可执行的动作。 */
+const availableActions = computed(() =>
+  (STATUS_ACTIONS[status.value] || [])
+    .map((key) => ({ key, ...ACTIONS[key] }))
+    .filter((action) => action.roles.includes(auth.role))
+)
+
+/** 是否显示处理记录输入框。 */
+const canComment = computed(() => !isTerminal.value)
+
+/** 是否显示「内部备注」开关。 */
+const canWriteInternal = computed(() => INTERNAL_ROLES.includes(auth.role))
+
+/** 是否显示评价表单：仅报修人、已关闭且未评价。 */
+const showRatingForm = computed(
+  () => status.value === 'CLOSED' && auth.role === 'REPORTER' && !feedback.value
+)
+
+/** 时间线展示模型：把后端事件翻译成标题、操作人与正文。 */
+const timeline = computed(() =>
+  events.value.map((event) => {
+    const from = event.fromStatus ? STATUS_LABELS[event.fromStatus] || event.fromStatus : ''
+    const to = event.toStatus ? STATUS_LABELS[event.toStatus] || event.toStatus : ''
+    let content = event.content
+    if (!content && from && to) {
+      content = `状态由「${from}」变更为「${to}」`
+    }
+    return {
+      id: event.id,
+      kind: event.type === 'COMMENT' ? 'comment' : 'event',
+      title: EVENT_LABELS[event.type] || event.type,
+      operator: event.operatorName || '系统',
+      roleLabel: ROLE_LABELS[event.operatorRole] || '',
+      at: event.createdAt,
+      content,
+      internal: event.internal
+    }
+  })
+)
 
 /** 当前展示的 AI 建议。 */
 const visibleSuggestions = computed(() =>
-  showAllSuggestions.value
-    ? ticket.value.aiSuggestions
-    : ticket.value.aiSuggestions.slice(0, 3)
+  showAllSuggestions.value ? aiSuggestions.value : aiSuggestions.value.slice(0, 3)
 )
 
 /** 返回工单列表。 */
@@ -118,384 +270,684 @@ function backToList() {
   router.push('/tickets')
 }
 
-/**
- * 切换原型预览状态，同步工单对象上的状态字段。
- *
- * @param {string} value 目标状态
- */
-function handlePreviewStatus(value) {
-  ticket.value.status = value
+/** 把后端返回的详情写入页面，同时刷新乐观锁版本号。 */
+function applyDetail(detail) {
+  ticket.value = detail
 }
 
-/**
- * 执行状态操作：先二次确认，再本地流转并追加时间线。
- *
- * @param {{key: string, label: string, target: string}} action 动作定义
- */
-async function runAction(action) {
-  const fromLabel = STATUS_LABELS[previewStatus.value] || previewStatus.value
-  const toLabel = STATUS_LABELS[action.target] || action.target
-  const extra =
-    action.key === 'dispatch'
-      ? '，指派给陈立（华东一线支持组）'
-      : action.key === 'reject'
-        ? '，不通过后需新建工单'
-        : ''
+/** 重新拉取详情。 */
+async function refreshDetail() {
+  applyDetail(await getTicketDetail(route.params.id))
+}
+
+/** 重新拉取时间线。 */
+async function refreshEvents() {
+  events.value = (await getTicketEvents(route.params.id)) || []
+}
+
+/** 重新拉取评价。 */
+async function loadFeedback() {
   try {
-    await ElMessageBox.confirm(
-      `当前状态「${fromLabel}」→「${toLabel}」${extra}。确认执行「${action.label}」吗？`,
-      '状态流转确认',
-      {
-        confirmButtonText: '确认执行',
-        cancelButtonText: '取消',
-        type: action.type === 'danger' ? 'warning' : 'info'
-      }
-    )
+    feedback.value = await getTicketFeedback(route.params.id)
   } catch {
+    feedback.value = null
+  }
+}
+
+/** 拉取 SLA 策略，失败时静默降级为不显示进度条；报修人不展示 SLA，无需请求。 */
+async function ensurePolicies() {
+  if (policiesLoaded || isReporter.value) {
     return
   }
-
-  previewStatus.value = action.target
-  ticket.value.status = action.target
-  ticket.value.timeline.push({
-    id: Date.now(),
-    kind: 'event',
-    title: action.label,
-    operator: '当前登录人',
-    roleLabel: '主管',
-    at: new Date(),
-    content: `状态由「${fromLabel}」变更为「${toLabel}」。`
-  })
-  ElMessage.success(`已${action.label}，当前状态「${toLabel}」`)
+  policiesLoaded = true
+  try {
+    slaPolicies.value = (await slaApi.list()) || []
+  } catch {
+    slaPolicies.value = []
+  }
 }
 
-/**
- * 采纳或忽略一条 AI 建议。
- *
- * @param {object} suggestion 建议对象
- * @param {'adopted'|'ignored'} state 处理结果
- */
-function markSuggestion(suggestion, state) {
-  suggestionState[suggestion.id] = state
-  ElMessage.success(state === 'adopted' ? '已采纳该建议，引用将记录到处理档案' : '已忽略该建议')
+/** 加载详情、时间线与评价。 */
+async function loadTicket() {
+  loading.value = true
+  loadError.value = ''
+  try {
+    const id = route.params.id
+    const [detail, eventList] = await Promise.all([getTicketDetail(id), getTicketEvents(id)])
+    applyDetail(detail)
+    events.value = eventList || []
+    feedback.value = null
+    if (detail.status === 'CLOSED') {
+      await loadFeedback()
+    }
+    ensurePolicies()
+  } catch (error) {
+    ticket.value = null
+    loadError.value =
+      error?.code === 404 ? '工单不存在或无权访问' : '工单加载失败，请稍后重试'
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 写操作失败后的统一处理：404 转空态，409 刷新到最新版本。 */
+function handleWriteError(error) {
+  if (error?.code === 404) {
+    ticket.value = null
+    loadError.value = '工单不存在或无权访问'
+    return
+  }
+  if (error?.code === 409) {
+    dispatchDialog.visible = false
+    transitionDialog.visible = false
+    cancelDialog.visible = false
+    loadTicket()
+  }
+}
+
+/** 点击操作按钮。 */
+function openAction(action) {
+  if (action.key === 'dispatch') {
+    openDispatch()
+    return
+  }
+  if (action.key === 'cancel') {
+    openCancel()
+    return
+  }
+  transitionDialog.action = action
+  transitionDialog.comment = ''
+  transitionDialog.visible = true
+}
+
+/** 打开派单弹窗，首次打开时懒加载候选人。 */
+async function openDispatch() {
+  dispatchDialog.assigneeId = null
+  dispatchDialog.comment = ''
+  dispatchDialog.visible = true
+  if (dispatchDialog.engineers.length) {
+    return
+  }
+  dispatchDialog.loading = true
+  try {
+    dispatchDialog.engineers = (await listAssignableEngineers()) || []
+  } catch {
+    dispatchDialog.engineers = []
+  } finally {
+    dispatchDialog.loading = false
+  }
+}
+
+/** 提交派单。 */
+async function submitDispatch() {
+  if (!dispatchDialog.assigneeId) {
+    ElMessage.warning('请选择工程师')
+    return
+  }
+  dispatchDialog.submitting = true
+  try {
+    const comment = dispatchDialog.comment.trim()
+    const detail = await assignTicket(ticket.value.id, {
+      assigneeId: dispatchDialog.assigneeId,
+      version: ticket.value.version,
+      ...(comment ? { comment } : {})
+    })
+    applyDetail(detail)
+    dispatchDialog.visible = false
+    ElMessage.success('派单成功')
+    await refreshEvents()
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    dispatchDialog.submitting = false
+  }
+}
+
+/** 提交状态迁移。 */
+async function submitTransition() {
+  const action = transitionDialog.action
+  if (!action) {
+    return
+  }
+  transitionDialog.submitting = true
+  try {
+    const comment = transitionDialog.comment.trim()
+    const detail = await transitionTicket(ticket.value.id, {
+      targetStatus: action.target,
+      version: ticket.value.version,
+      ...(comment ? { comment } : {})
+    })
+    applyDetail(detail)
+    transitionDialog.visible = false
+    ElMessage.success(`已${action.label}`)
+    await refreshEvents()
+    if (detail.status === 'CLOSED') {
+      await loadFeedback()
+    }
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    transitionDialog.submitting = false
+  }
+}
+
+/** 打开取消弹窗。 */
+function openCancel() {
+  cancelDialog.preset = ''
+  cancelDialog.custom = ''
+  cancelDialog.visible = true
+}
+
+/** 取消原因：预置项直接使用，自定义项取输入框。 */
+const cancelReason = computed(() =>
+  cancelDialog.preset === CANCEL_REASONS[CANCEL_REASONS.length - 1]
+    ? cancelDialog.custom.trim()
+    : cancelDialog.preset
+)
+
+/** 提交取消。 */
+async function submitCancel() {
+  if (!cancelReason.value) {
+    ElMessage.warning('请选择或填写取消原因')
+    return
+  }
+  cancelDialog.submitting = true
+  try {
+    const detail = await cancelTicket(ticket.value.id, {
+      reason: cancelReason.value,
+      version: ticket.value.version
+    })
+    applyDetail(detail)
+    cancelDialog.visible = false
+    ElMessage.success('工单已取消')
+    await refreshEvents()
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    cancelDialog.submitting = false
+  }
 }
 
 /** 提交处理记录或内部备注。 */
-function submitComment() {
+async function submitComment() {
   const content = draft.content.trim()
   if (!content) {
     ElMessage.warning('请输入处理记录内容')
     return
   }
-  ticket.value.timeline.push({
-    id: Date.now(),
-    kind: 'comment',
-    title: draft.internal ? '内部备注' : '处理记录',
-    operator: '当前登录人',
-    roleLabel: '工程师',
-    at: new Date(),
-    content,
-    internal: draft.internal
-  })
-  draft.content = ''
-  ElMessage.success(draft.internal ? '内部备注已保存（仅内部可见）' : '处理记录已提交')
+  submitting.comment = true
+  try {
+    await addTicketComment(ticket.value.id, { content, internal: draft.internal })
+    draft.content = ''
+    draft.internal = false
+    ElMessage.success('处理记录已提交')
+    await Promise.all([refreshDetail(), refreshEvents()])
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    submitting.comment = false
+  }
 }
 
 /** 提交报修人评价。 */
-function submitRating() {
-  if (!rating.comment.trim()) {
-    ElMessage.warning('请填写评价内容')
-    return
+async function submitRating() {
+  submitting.feedback = true
+  try {
+    const comment = rating.comment.trim()
+    await submitTicketFeedback(ticket.value.id, {
+      score: rating.score,
+      ...(comment ? { comment } : {})
+    })
+    await loadFeedback()
+    ElMessage.success('评价已提交，感谢反馈')
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    submitting.feedback = false
   }
-  ticket.value.rating = { score: rating.score, comment: rating.comment.trim(), at: new Date() }
-  ElMessage.success('评价已提交，感谢反馈')
 }
+
+/** 采纳或忽略一条 AI 建议。 */
+function markSuggestion(suggestion, state) {
+  suggestionState[suggestion.id] = state
+  ElMessage.success(state === 'adopted' ? '已采纳该建议（原型演示）' : '已忽略该建议（原型演示）')
+}
+
+onMounted(loadTicket)
+watch(
+  () => route.params.id,
+  (id) => {
+    if (id) {
+      loadTicket()
+    }
+  }
+)
 </script>
 
 <template>
-  <div class="detail">
-    <!-- 头部：单号、状态与原型状态预览 -->
-    <div class="detail__head">
-      <div class="detail__head-left">
-        <el-button text class="back-btn" @click="backToList">
-          <el-icon><ArrowLeft /></el-icon>
-          返回列表
-        </el-button>
-        <span class="detail__no mono">{{ ticket.ticketNo }}</span>
-        <StatusTag :status="previewStatus" />
-        <UrgencyTag :urgency="ticket.urgency" />
-      </div>
+  <div class="detail-page">
+    <div v-if="loading" class="detail__state">正在加载工单…</div>
 
-      <div class="detail__head-right">
-        <PrototypeBadge />
-        <span class="detail__preview-tip">原型：状态预览</span>
-        <el-select v-model="previewStatus" size="small" class="detail__preview" @change="handlePreviewStatus">
-          <el-option
-            v-for="option in STATUS_OPTIONS"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-      </div>
+    <div v-else-if="loadError" class="detail__state">
+      <p>{{ loadError }}</p>
+      <el-button type="primary" plain @click="backToList">返回工单列表</el-button>
     </div>
 
-    <!-- 标题与操作区 -->
-    <section class="sd-card head-card">
-      <div class="head-card__main">
-        <h1>{{ ticket.title }}</h1>
-        <div class="head-card__meta">
-          <span><el-icon><User /></el-icon>{{ ticket.customer.name }}</span>
-          <span><el-icon><Monitor /></el-icon>{{ ticket.device.name }}</span>
-          <span><el-icon><Clock /></el-icon>创建于 {{ formatDateTime(ticket.createdAt) }}</span>
-          <span><el-icon><ChatDotSquare /></el-icon>网页报修</span>
+    <div v-else-if="ticket" class="detail">
+      <!-- 头部 -->
+      <div class="detail__head">
+        <div class="detail__head-left">
+          <el-button text class="back-btn" @click="backToList">
+            <el-icon><ArrowLeft /></el-icon>
+            返回列表
+          </el-button>
+          <span class="detail__no mono">{{ ticket.ticketNo }}</span>
+          <StatusTag :status="ticket.status" />
+          <UrgencyTag :urgency="ticket.urgency" />
         </div>
       </div>
 
-      <div class="head-card__actions">
-        <el-button
-          v-for="action in availableActions"
-          :key="action.key"
-          :type="action.type"
-          :plain="action.type !== 'primary'"
-          size="default"
-          @click="runAction(action)"
-        >
-          {{ action.label }}
-        </el-button>
-        <span v-if="availableActions.length === 0" class="head-card__no-action">当前状态无可用操作</span>
-      </div>
-    </section>
-
-    <div class="sd-grid-main">
-      <!-- 左栏 -->
-      <div class="detail__col">
-        <section class="sd-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">问题描述</h2>
-            <span class="sd-card__tip">{{ categoryLabel }}</span>
-          </header>
-          <p class="desc">{{ ticket.description }}</p>
-
-          <div class="attachments">
-            <span class="attachments__label">附件</span>
-            <a
-              v-for="file in ticket.attachments"
-              :key="file.id"
-              class="attachment"
-              href="javascript:void(0)"
-            >
-              <el-icon><Paperclip /></el-icon>
-              <span class="attachment__name">{{ file.name }}</span>
-              <em class="attachment__size">{{ formatFileSize(file.size) }}</em>
-            </a>
+      <!-- 标题与操作区 -->
+      <section class="sd-card head-card">
+        <div class="head-card__main">
+          <h1>{{ ticket.title }}</h1>
+          <div class="head-card__meta">
+            <span><el-icon><User /></el-icon>{{ ticket.customer?.name || '—' }}</span>
+            <span><el-icon><Monitor /></el-icon>{{ ticket.device?.model || '未关联设备' }}</span>
+            <span><el-icon><Clock /></el-icon>创建于 {{ formatDateTime(ticket.createdAt) }}</span>
+            <span><el-icon><CollectionTag /></el-icon>{{ categoryLabel }}</span>
           </div>
-        </section>
+        </div>
 
-        <section class="sd-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">处理时间线</h2>
-            <span class="sd-card__tip">{{ ticket.timeline.length }} 条记录</span>
-          </header>
-
-          <ol class="timeline">
-            <li v-for="item in ticket.timeline" :key="item.id" class="timeline__item">
-              <span
-                class="timeline__dot"
-                :class="{
-                  'timeline__dot--comment': item.kind === 'comment',
-                  'timeline__dot--internal': item.internal
-                }"
-              ></span>
-              <div class="timeline__body">
-                <div class="timeline__head">
-                  <strong>{{ item.title }}</strong>
-                  <span class="timeline__operator">{{ item.operator }} · {{ item.roleLabel }}</span>
-                  <span v-if="item.internal" class="timeline__internal">内部</span>
-                  <span class="timeline__time mono">{{ formatDateTime(item.at) }}</span>
-                </div>
-                <p class="timeline__content">{{ item.content }}</p>
-              </div>
-            </li>
-          </ol>
-
-          <div class="composer">
-            <el-input
-              v-model="draft.content"
-              type="textarea"
-              :rows="3"
-              maxlength="2000"
-              show-word-limit
-              placeholder="填写处理记录，客户可在工单里看到；勾选「内部备注」后仅内部人员可见"
-            />
-            <div class="composer__footer">
-              <el-checkbox v-model="draft.internal">内部备注</el-checkbox>
-              <div class="composer__actions">
-                <el-button type="primary" @click="submitComment">提交记录</el-button>
-              </div>
-            </div>
-          </div>
-        </section>
-      </div>
-
-      <!-- 右栏 -->
-      <aside class="detail__side">
-        <section class="sd-card side-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">客户与设备</h2>
-          </header>
-
-          <div class="entity">
-            <div class="entity__head">
-              <span class="entity__name">{{ ticket.customer.name }}</span>
-              <span class="entity__tag">{{ levelLabel }}</span>
-            </div>
-            <dl class="entity__pairs">
-              <div><dt>联系人</dt><dd>{{ ticket.customer.contact }}</dd></div>
-              <div><dt>联系电话</dt><dd class="mono">{{ ticket.customer.phone }}</dd></div>
-            </dl>
-          </div>
-
-          <div class="entity entity--device">
-            <div class="entity__head">
-              <span class="entity__name">{{ ticket.device.name }}</span>
-              <span class="entity__tag" :class="{ 'entity__tag--warn': ticket.device.warrantyStatus === 'EXPIRED' }">
-                {{ warrantyLabel }}
-              </span>
-            </div>
-            <dl class="entity__pairs">
-              <div><dt>型号</dt><dd>{{ ticket.device.model }}</dd></div>
-              <div><dt>序列号</dt><dd class="mono">{{ ticket.device.sn }}</dd></div>
-              <div><dt>采购日期</dt><dd>{{ ticket.device.purchasedAt }}</dd></div>
-            </dl>
-          </div>
-
-          <div class="entity__assignee">
-            <span class="entity__assignee-label">当前处理人</span>
-            <div class="entity__assignee-main">
-              <span class="sd-avatar-xs">{{ ticket.assignee.name.slice(0, 1) }}</span>
-              <span>
-                <strong>{{ ticket.assignee.name }}</strong>
-                <em>{{ ticket.assignee.teamName }}</em>
-              </span>
-            </div>
-          </div>
-        </section>
-
-        <section class="sd-card side-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">SLA 双时钟</h2>
-          </header>
-
-          <div class="sla-block">
-            <div class="sla-block__head">
-              <span>响应时钟</span>
-              <span class="sla-tag sla-tag--met">已达成</span>
-            </div>
-            <p class="sla-block__value">
-              {{ responseUsedMinutes !== null ? `${responseUsedMinutes} 分钟响应` : '已响应' }}
-            </p>
-            <p class="sla-block__meta">截止 {{ formatDateTime(ticket.sla.responseDeadline) }}</p>
-          </div>
-
-          <div class="sla-block" :class="{ 'sla-block--danger': !isTerminal && ticket.sla.resolveRemaining <= 30 }">
-            <div class="sla-block__head">
-              <span>解决时钟</span>
-              <span
-                class="sla-tag"
-                :class="isTerminal ? 'sla-tag--met' : 'sla-tag--warning'"
-              >
-                {{ isTerminal ? '已停止' : '计时中' }}
-              </span>
-            </div>
-            <p class="sla-block__value">
-              {{
-                isTerminal
-                  ? STATUS_LABELS[previewStatus]
-                  : formatMinutes(ticket.sla.resolveRemaining)
-              }}
-            </p>
-            <el-progress
-              :percentage="resolvePercent"
-              :show-text="false"
-              :stroke-width="6"
-              :color="resolvePercent > 80 ? '#dc2626' : resolvePercent > 60 ? '#d97706' : '#2f6bff'"
-            />
-            <p class="sla-block__meta">截止 {{ formatDateTime(ticket.sla.resolveDeadline) }}</p>
-          </div>
-        </section>
-
-        <section class="sd-card side-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">AI 知识建议</h2>
-            <span class="ai-badge"><el-icon><MagicStick /></el-icon>Top5</span>
-          </header>
-
-          <ul class="suggestions">
-            <li
-              v-for="item in visibleSuggestions"
-              :key="item.id"
-              class="suggestion"
-              :class="{ 'suggestion--adopted': suggestionState[item.id] === 'adopted' }"
-            >
-              <div class="suggestion__head">
-                <strong class="suggestion__title">{{ item.title }}</strong>
-                <span class="suggestion__score mono">{{ (item.similarity * 100).toFixed(0) }}%</span>
-              </div>
-              <p class="suggestion__snippet">{{ item.snippet }}</p>
-              <p class="suggestion__source">
-                <el-icon><Link /></el-icon>{{ item.source }}
-              </p>
-
-              <div v-if="suggestionState[item.id]" class="suggestion__result">
-                {{ suggestionState[item.id] === 'adopted' ? '已采纳' : '已忽略' }}
-              </div>
-              <div v-else class="suggestion__actions">
-                <el-button size="small" type="primary" plain @click="markSuggestion(item, 'adopted')">
-                  采纳
-                </el-button>
-                <el-button size="small" plain @click="markSuggestion(item, 'ignored')">忽略</el-button>
-              </div>
-            </li>
-          </ul>
-
+        <div class="head-card__actions">
           <el-button
-            v-if="!showAllSuggestions && ticket.aiSuggestions.length > 3"
-            text
-            class="suggestions__more"
-            @click="showAllSuggestions = true"
+            v-for="action in availableActions"
+            :key="action.key"
+            :type="action.type"
+            :plain="action.type !== 'primary'"
+            size="default"
+            @click="openAction(action)"
           >
-            展开其余 {{ ticket.aiSuggestions.length - 3 }} 条
+            {{ action.label }}
           </el-button>
-        </section>
+          <span
+            v-if="availableActions.length === 0 && !showRatingForm"
+            class="head-card__no-action"
+          >
+            当前状态无可用操作
+          </span>
+        </div>
+      </section>
 
-        <section v-if="previewStatus === 'CLOSED'" class="sd-card side-card">
-          <header class="sd-card__header">
-            <h2 class="sd-card__title">报修人评价</h2>
-          </header>
+      <div class="sd-grid-main">
+        <!-- 左栏 -->
+        <div class="detail__col">
+          <section class="sd-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">问题描述</h2>
+              <span class="sd-card__tip">{{ categoryLabel }}</span>
+            </header>
+            <p class="desc">{{ ticket.description }}</p>
 
-          <div v-if="ticket.rating" class="rating-result">
-            <el-rate :model-value="ticket.rating.score" disabled />
-            <p>{{ ticket.rating.comment }}</p>
-            <span class="text-muted">{{ formatDateTime(ticket.rating.at) }}</span>
-          </div>
+            <div v-if="ticket.attachments?.length" class="attachments">
+              <span class="attachments__label">附件</span>
+              <a
+                v-for="file in ticket.attachments"
+                :key="file.id"
+                class="attachment"
+                :href="file.fileUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <el-icon><Paperclip /></el-icon>
+                <span class="attachment__name">{{ file.fileName }}</span>
+                <em class="attachment__size">{{ formatFileSize(file.fileSize) }}</em>
+              </a>
+            </div>
+          </section>
 
-          <div v-else class="rating-form">
-            <el-rate v-model="rating.score" />
-            <el-input
-              v-model="rating.comment"
-              type="textarea"
-              :rows="2"
-              maxlength="200"
-              placeholder="服务是否及时？问题是否彻底解决？"
-            />
-            <el-button type="primary" class="rating-form__submit" @click="submitRating">
-              提交评价
+          <section class="sd-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">处理时间线</h2>
+              <span class="sd-card__tip">{{ timeline.length }} 条记录</span>
+            </header>
+
+            <p v-if="timeline.length === 0" class="text-muted">暂无处理记录</p>
+
+            <ol v-else class="timeline">
+              <li v-for="item in timeline" :key="item.id" class="timeline__item">
+                <span
+                  class="timeline__dot"
+                  :class="{
+                    'timeline__dot--comment': item.kind === 'comment',
+                    'timeline__dot--internal': item.internal
+                  }"
+                ></span>
+                <div class="timeline__body">
+                  <div class="timeline__head">
+                    <strong>{{ item.title }}</strong>
+                    <span class="timeline__operator">
+                      {{ item.operator }}<template v-if="item.roleLabel"> · {{ item.roleLabel }}</template>
+                    </span>
+                    <span v-if="item.internal" class="timeline__internal">内部</span>
+                    <span class="timeline__time mono">{{ formatDateTime(item.at) }}</span>
+                  </div>
+                  <p v-if="item.content" class="timeline__content">{{ item.content }}</p>
+                </div>
+              </li>
+            </ol>
+
+            <div v-if="canComment" class="composer">
+              <el-input
+                v-model="draft.content"
+                type="textarea"
+                :rows="3"
+                maxlength="2000"
+                show-word-limit
+                placeholder="填写处理记录，客户可在工单里看到；勾选「内部备注」后仅内部人员可见"
+              />
+              <div class="composer__footer">
+                <el-checkbox v-if="canWriteInternal" v-model="draft.internal">内部备注</el-checkbox>
+                <span v-else class="text-muted">报修人只能提交对客记录</span>
+                <div class="composer__actions">
+                  <el-button type="primary" :loading="submitting.comment" @click="submitComment">
+                    提交记录
+                  </el-button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- 右栏 -->
+        <aside class="detail__side">
+          <section class="sd-card side-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">客户与设备</h2>
+            </header>
+
+            <div class="entity">
+              <div class="entity__head">
+                <span class="entity__name">{{ ticket.customer?.name || '—' }}</span>
+                <span class="entity__tag">{{ levelLabel }}</span>
+              </div>
+              <dl class="entity__pairs">
+                <div><dt>联系人</dt><dd>{{ ticket.customer?.contact || '—' }}</dd></div>
+                <div><dt>联系电话</dt><dd class="mono">{{ maskPhone(ticket.customer?.phone) }}</dd></div>
+              </dl>
+            </div>
+
+            <div v-if="ticket.device" class="entity entity--device">
+              <div class="entity__head">
+                <span class="entity__name">{{ ticket.device.model || '未登记型号' }}</span>
+                <span class="entity__tag" :class="{ 'entity__tag--warn': warranty.warn }">
+                  {{ warranty.label }}
+                </span>
+              </div>
+              <dl class="entity__pairs">
+                <div><dt>序列号</dt><dd class="mono">{{ ticket.device.serialNo || '—' }}</dd></div>
+                <div><dt>采购日期</dt><dd>{{ formatDate(ticket.device.purchaseDate) }}</dd></div>
+                <div><dt>保修到期</dt><dd>{{ formatDate(ticket.device.warrantyEnd) }}</dd></div>
+              </dl>
+            </div>
+            <div v-else class="entity entity--device">
+              <div class="entity__head">
+                <span class="entity__name">未关联设备</span>
+              </div>
+            </div>
+
+            <div class="entity__assignee">
+              <span class="entity__assignee-label">当前处理人</span>
+              <div v-if="ticket.assignee" class="entity__assignee-main">
+                <span class="sd-avatar-xs">{{ ticket.assignee.displayName.slice(0, 1) }}</span>
+                <span>
+                  <strong>{{ ticket.assignee.displayName }}</strong>
+                  <em>{{ ticket.team?.name || '未归属团队' }}</em>
+                </span>
+              </div>
+              <p v-else class="text-muted">未派单</p>
+            </div>
+          </section>
+
+          <section v-if="!isReporter" class="sd-card side-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">SLA 双时钟</h2>
+            </header>
+
+            <template v-if="ticket.sla">
+              <div class="sla-block">
+                <div class="sla-block__head">
+                  <span>响应时钟</span>
+                  <span class="sla-tag" :class="responseState.cls">{{ responseState.label }}</span>
+                </div>
+                <p class="sla-block__value">{{ responseState.value }}</p>
+                <p class="sla-block__meta">
+                  截止 {{ formatDateTime(ticket.sla.responseDeadline) }}
+                </p>
+              </div>
+
+              <div
+                class="sla-block"
+                :class="{
+                  'sla-block--danger':
+                    !isTerminal && ticket.sla.resolveRemainingMinutes !== null &&
+                    ticket.sla.resolveRemainingMinutes <= 30
+                }"
+              >
+                <div class="sla-block__head">
+                  <span>解决时钟</span>
+                  <span
+                    class="sla-tag"
+                    :class="isTerminal ? 'sla-tag--met' : 'sla-tag--warning'"
+                  >
+                    {{ isTerminal ? '已停止' : ticket.sla.resolveBreached ? '已超时' : '计时中' }}
+                  </span>
+                </div>
+                <p class="sla-block__value">
+                  {{
+                    isTerminal
+                      ? STATUS_LABELS[ticket.status] || ticket.status
+                      : formatMinutes(ticket.sla.resolveRemainingMinutes)
+                  }}
+                </p>
+                <el-progress
+                  v-if="!isTerminal && resolvePercent !== null"
+                  :percentage="resolvePercent"
+                  :show-text="false"
+                  :stroke-width="6"
+                  :color="resolvePercent > 80 ? '#dc2626' : resolvePercent > 60 ? '#d97706' : '#2f6bff'"
+                />
+                <p class="sla-block__meta">
+                  截止 {{ formatDateTime(ticket.sla.resolveDeadline) }}
+                </p>
+              </div>
+            </template>
+            <p v-else class="text-muted">该工单暂无 SLA 数据</p>
+          </section>
+
+          <section v-if="!isReporter" class="sd-card side-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">AI 知识建议</h2>
+              <span class="ai-badge"><el-icon><MagicStick /></el-icon>Top5</span>
+            </header>
+
+            <p class="ai-card-tip">
+              <PrototypeBadge />
+              <span>接口 7.2 未接入，以下为原型数据</span>
+            </p>
+
+            <ul class="suggestions">
+              <li
+                v-for="item in visibleSuggestions"
+                :key="item.id"
+                class="suggestion"
+                :class="{ 'suggestion--adopted': suggestionState[item.id] === 'adopted' }"
+              >
+                <div class="suggestion__head">
+                  <strong class="suggestion__title">{{ item.title }}</strong>
+                  <span class="suggestion__score mono">{{ (item.similarity * 100).toFixed(0) }}%</span>
+                </div>
+                <p class="suggestion__snippet">{{ item.snippet }}</p>
+                <p class="suggestion__source">
+                  <el-icon><Link /></el-icon>{{ item.source }}
+                </p>
+
+                <div v-if="suggestionState[item.id]" class="suggestion__result">
+                  {{ suggestionState[item.id] === 'adopted' ? '已采纳' : '已忽略' }}
+                </div>
+                <div v-else class="suggestion__actions">
+                  <el-button size="small" type="primary" plain @click="markSuggestion(item, 'adopted')">
+                    采纳
+                  </el-button>
+                  <el-button size="small" plain @click="markSuggestion(item, 'ignored')">忽略</el-button>
+                </div>
+              </li>
+            </ul>
+
+            <el-button
+              v-if="!showAllSuggestions && aiSuggestions.length > 3"
+              text
+              class="suggestions__more"
+              @click="showAllSuggestions = true"
+            >
+              展开其余 {{ aiSuggestions.length - 3 }} 条
             </el-button>
-          </div>
-        </section>
-      </aside>
+          </section>
+
+          <section v-if="status === 'CLOSED'" class="sd-card side-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">报修人评价</h2>
+            </header>
+
+            <div v-if="feedback" class="rating-result">
+              <el-rate :model-value="feedback.score" disabled />
+              <p v-if="feedback.comment">{{ feedback.comment }}</p>
+              <span class="text-muted">{{ formatDateTime(feedback.createdAt) }}</span>
+            </div>
+
+            <div v-else-if="showRatingForm" class="rating-form">
+              <el-rate v-model="rating.score" />
+              <el-input
+                v-model="rating.comment"
+                type="textarea"
+                :rows="2"
+                maxlength="500"
+                show-word-limit
+                placeholder="服务是否及时？问题是否彻底解决？（选填）"
+              />
+              <el-button
+                type="primary"
+                class="rating-form__submit"
+                :loading="submitting.feedback"
+                @click="submitRating"
+              >
+                提交评价
+              </el-button>
+            </div>
+
+            <p v-else class="text-muted">报修人尚未评价</p>
+          </section>
+        </aside>
+      </div>
     </div>
+
+    <!-- 派单弹窗 -->
+    <el-dialog v-model="dispatchDialog.visible" title="派单" width="460px" :close-on-click-modal="false">
+      <el-form label-position="top">
+        <el-form-item label="工程师" required>
+          <el-select
+            v-model="dispatchDialog.assigneeId"
+            filterable
+            :loading="dispatchDialog.loading"
+            placeholder="选择本团队工程师"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="engineer in dispatchDialog.engineers"
+              :key="engineer.id"
+              :label="`${engineer.displayName}（${engineer.teamName}）`"
+              :value="engineer.id"
+            />
+          </el-select>
+          <p v-if="!dispatchDialog.loading && dispatchDialog.engineers.length === 0" class="dialog-hint">
+            当前没有可派单的工程师，请先在用户管理中为团队分配工程师
+          </p>
+        </el-form-item>
+        <el-form-item label="备注（选填）">
+          <el-input
+            v-model="dispatchDialog.comment"
+            type="textarea"
+            :rows="2"
+            maxlength="255"
+            show-word-limit
+            placeholder="说明为什么派给该工程师"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dispatchDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="dispatchDialog.submitting" @click="submitDispatch">
+          确认派单
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 状态迁移弹窗 -->
+    <el-dialog
+      v-model="transitionDialog.visible"
+      :title="transitionDialog.action?.label || '状态流转'"
+      width="460px"
+      :close-on-click-modal="false"
+    >
+      <p class="dialog-hint">
+        当前状态「{{ STATUS_LABELS[status] || status }}」→「{{
+          STATUS_LABELS[transitionDialog.action?.target] || transitionDialog.action?.target
+        }}」，确认执行「{{ transitionDialog.action?.label }}」吗？
+      </p>
+      <el-input
+        v-model="transitionDialog.comment"
+        type="textarea"
+        :rows="2"
+        maxlength="500"
+        show-word-limit
+        placeholder="备注（选填），会写入时间线"
+      />
+      <template #footer>
+        <el-button @click="transitionDialog.visible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="transitionDialog.submitting"
+          @click="submitTransition"
+        >
+          确认执行
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 取消工单弹窗 -->
+    <el-dialog v-model="cancelDialog.visible" title="取消工单" width="480px" :close-on-click-modal="false">
+      <p class="dialog-hint">取消后工单进入终态，不能恢复；如需继续处理请新建工单。</p>
+      <el-radio-group v-model="cancelDialog.preset" class="cancel-reasons">
+        <el-radio v-for="reason in CANCEL_REASONS" :key="reason" :value="reason">
+          {{ reason }}
+        </el-radio>
+      </el-radio-group>
+      <el-input
+        v-if="cancelDialog.preset === CANCEL_REASONS[CANCEL_REASONS.length - 1]"
+        v-model="cancelDialog.custom"
+        type="textarea"
+        :rows="2"
+        maxlength="255"
+        show-word-limit
+        placeholder="请填写取消原因"
+      />
+      <template #footer>
+        <el-button @click="cancelDialog.visible = false">返回</el-button>
+        <el-button type="danger" :loading="cancelDialog.submitting" @click="submitCancel">
+          确认取消
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -1031,5 +1483,54 @@ function submitRating() {
 
 .rating-form__submit {
   align-self: flex-end;
+}
+
+/* 加载与空态 */
+.detail-page {
+  min-height: 320px;
+}
+
+.detail__state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 80px 0;
+  color: var(--sd-text-muted);
+  font-size: 13px;
+}
+
+/* SLA 已超时标签 */
+.sla-tag--danger {
+  background: #fef2f2;
+  color: #dc2626;
+}
+
+/* AI 卡片原型提示 */
+.ai-card-tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 11px;
+  color: var(--sd-text-muted);
+}
+
+/* 弹窗提示 */
+.dialog-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--sd-text-secondary);
+}
+
+/* 取消原因 */
+.cancel-reasons {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 </style>

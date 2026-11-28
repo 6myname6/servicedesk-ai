@@ -45,6 +45,7 @@ public class TicketAccessGuard {
      * <p>
      * 两个分支必须返回同一个提示：区分「不存在」与「无权查看」等于对外提供一个资源枚举接口。
      * 判定入参取自数据库行，不取请求参数，避免伪造 reporterId / teamId 绕过范围。
+     * 主管额外可见待派单池（{@code NEW} 且 {@code team_id} 为空），与派单接口的范围一致。
      * </p>
      *
      * @param id       工单 ID
@@ -59,12 +60,34 @@ public class TicketAccessGuard {
             log.warn("工单不存在, ticketId={}, operatorId={}", id, operator.id());
             throw new BusinessException(404, MSG_NOT_FOUND);
         }
-        if (!scope.allows(ticket.getReporterId(), ticket.getAssigneeId(), ticket.getTeamId())) {
+        if (!isVisible(ticket, scope)) {
             log.warn("工单越权访问被拒绝, ticketId={}, operatorId={}, role={}",
                     id, operator.id(), operator.role());
             throw new BusinessException(404, MSG_NOT_FOUND);
         }
         return ticket;
+    }
+
+    /**
+     * 判断工单是否落在数据范围内。
+     *
+     * <p>
+     * 除常规范围外，主管还可访问待派单池（{@code NEW} 且 {@code team_id} 为空）：
+     * 这类工单尚未归属团队，按团队过滤谁都看不到，但派单正需要主管打开它。
+     * 三个条件缺一不可，否则会把「任意无团队工单」误放给主管。
+     * </p>
+     *
+     * @param ticket 工单实体
+     * @param scope  当前用户的数据范围
+     * @return true 表示可见
+     */
+    private boolean isVisible(Ticket ticket, TicketScope scope) {
+        if (scope.allows(ticket.getReporterId(), ticket.getAssigneeId(), ticket.getTeamId())) {
+            return true;
+        }
+        return scope.allowsPendingPool()
+                && ticket.getTeamId() == null
+                && TicketStatus.NEW.name().equals(ticket.getStatus());
     }
 
     /**
