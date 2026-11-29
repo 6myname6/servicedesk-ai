@@ -71,7 +71,7 @@ flowchart LR
 | 文档 | 内容 |
 | --- | --- |
 | [开发文档](backend/src/main/resources/docs/开发文档.md) | 角色权限、32 条功能需求、页面交互、状态机与 SLA、业务规则、非功能需求、验收标准 |
-| [ER 图](backend/src/main/resources/docs/ER图.md) | 14 张表的 Mermaid ER 图、字段字典、索引、枚举 |
+| [ER 图](backend/src/main/resources/docs/数据库设计.md) | 14 张表的 Mermaid ER 图、字段字典、索引、枚举 |
 | [接口文档](backend/src/main/resources/docs/接口文档.md) | 通用约定、9 个模块 51 个接口、请求/响应样例、附录数据结构 |
 | [前端说明](frontend/README.md) | 页面与后端进度的对照、原型数据说明 |
 

@@ -304,7 +304,7 @@ class DashboardControllerTest {
     insertTicket("待派单池", "NEW", "P1", reporterA.getId(), null, null,
         todayStart.plusMinutes(5), null, now.plusMinutes(60));
     insertTicket("本团队处理中", "IN_PROGRESS", "P1", reporterB.getId(), engineerA.getId(),
-        teamA.getId(), todayStart.plusMinutes(10), null, now.plusMinutes(10));
+        teamA.getId(), todayStart.plusMinutes(10), null, now.plusMinutes(10).plusSeconds(30));
     insertTicket("本团队已超时", "ASSIGNED", "P0", reporterB.getId(), engineerA.getId(),
         teamA.getId(), todayStart.plusMinutes(15), null, now.minusMinutes(5));
     insertTicket("我的待验收", "RESOLVED", "P2", reporterA.getId(), engineerA.getId(),

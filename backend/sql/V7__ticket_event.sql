@@ -1,6 +1,6 @@
 -- =============================================================
 -- V7 工单域：ticket_event
--- 依据：docs/ER图.md 4.6 / 5 索引设计（idx_ticket_created）
+-- 依据：docs/数据库设计.md 4.6 / 5 索引设计（idx_ticket_created）
 -- 说明：ticket_id 与 operator_id 均为逻辑外键，不建物理 FK；
 --       时间线只追加不修改，内部备注用 metadata.internal=true 标记；
 --       系统事件（超时升级、自动恢复）operator_id 为 NULL。

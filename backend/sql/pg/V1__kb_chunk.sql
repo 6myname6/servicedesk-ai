@@ -1,6 +1,6 @@
 -- =============================================================
 -- PG V1 知识库向量域：kb_chunk（PostgreSQL 16 + pgvector）
--- 依据：docs/ER图.md 3.1 / 4.10 / 5（kb_chunk 标注 PG）
+-- 依据：docs/数据库设计.md 3.1 / 4.10 / 5（kb_chunk 标注 PG）
 -- 执行：
 --   psql "postgresql://postgres:$DB_PASSWORD@localhost:5432/servicedesk_kb" \
 --        -f backend/sql/pg/V1__kb_chunk.sql

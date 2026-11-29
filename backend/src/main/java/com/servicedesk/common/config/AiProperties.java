@@ -1,0 +1,115 @@
+package com.servicedesk.common.config;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+import java.time.Duration;
+
+/**
+ * AI 模型配置，对应 {@code application.yml} 的 {@code ai} 前缀。
+ *
+ * <p>
+ * 属于公共配置层。通过启动类的 {@code @ConfigurationPropertiesScan} 注册，不需要额外注解。
+ * 所有 {@code api-key} 都允许为空：为空时应用照常启动，由调用层在真正发请求前返回 503，
+ * 这样本地没有百炼 Key 时仍能跑集成测试，也不会因为缺一个外部账号导致整机起不来。
+ * </p>
+ *
+ * <p>
+ * 模型名、维度、超时全部配置化，不在代码里写死。切换供应商时只改 {@code base-url} 与模型名，
+ * 前提是供应商兼容 OpenAI 的 {@code /chat/completions} 与 {@code /embeddings} 协议。
+ * </p>
+ *
+ * @param chat      文本模型，分类、摘要、推荐、Agent 默认都用它
+ * @param vision    视觉模型，{@code imageUrls} 非空时使用，复用 {@code chat} 的连接与 Key
+ * @param embedding 向量模型，维度必须与 PostgreSQL 的 {@code vector(1024)} 一致
+ * @param timeout   各业务场景的调用超时，实际拦截在调用层，不依赖模型自带的读超时
+ * @param classify  分类场景参数
+ */
+@ConfigurationProperties(prefix = "ai")
+public record AiProperties(
+    Chat chat,
+    Vision vision,
+    Embedding embedding,
+    Timeout timeout,
+    Classify classify) {
+
+  /**
+   * 文本模型配置。
+   *
+   * @param baseUrl     OpenAI 兼容端点，百炼为 {@code https://dashscope.aliyuncs.com/compatible-mode/v1}
+   * @param apiKey      API Key，生产环境用环境变量注入，禁止写进仓库
+   * @param model        模型名，默认 qwen-plus
+   * @param temperature  采样温度，分类场景取低值保证稳定
+   * @param timeout      模型级读超时，取各场景最大值（30s），场景级超时由调用层控制
+   * @param maxRetries  自动重试次数，默认 0，重试策略统一放在调用层，避免超时被放大
+   * @param logRequests 是否打印请求体，默认 false，避免 prompt 与业务数据进日志
+   */
+  public record Chat(
+      String baseUrl,
+      String apiKey,
+      String model,
+      Double temperature,
+      Duration timeout,
+      Integer maxRetries,
+      boolean logRequests) {
+  }
+
+  /**
+   * 视觉模型配置，连接参数与 Key 复用 {@link Chat}，只覆盖模型名与采样参数。
+   *
+   * @param model       模型名，默认 qwen-vl-plus
+   * @param temperature 采样温度
+   * @param timeout     模型级读超时，带图请求通常比纯文本慢
+   */
+  public record Vision(String model, Double temperature, Duration timeout) {
+  }
+
+  /**
+   * Embedding 模型配置。
+   *
+   * @param baseUrl    OpenAI 兼容端点，通常与 {@link Chat} 相同
+   * @param apiKey     API Key
+   * @param model       模型名，默认 text-embedding-v4
+   * @param dimensions  向量维度，必须为 1024，与 {@code kb_chunk.embedding vector(1024)} 对齐
+   * @param timeout     模型级读超时
+   * @param maxRetries 自动重试次数，默认 0
+   * @param batchSize  单次请求最多文本条数，百炼 text-embedding-v4 上限为 10
+   * @param logRequests 是否打印请求体，默认 false
+   */
+  public record Embedding(
+      String baseUrl,
+      String apiKey,
+      String model,
+      Integer dimensions,
+      Duration timeout,
+      Integer maxRetries,
+      Integer batchSize,
+      boolean logRequests) {
+  }
+
+  /**
+   * 业务场景超时，单位由 yml 的 {@code 8s} 这类写法给出。
+   *
+   * @param classify   分类 8s
+   * @param suggest    知识推荐 10s
+   * @param agentStep Agent 单步 30s
+   */
+  public record Timeout(Duration classify, Duration suggest, Duration agentStep) {
+  }
+
+  /**
+   * 分类场景参数。
+   *
+   * @param confidenceThreshold 置信度阈值，低于该值返回 {@code needReview=true}，默认 0.65
+   */
+  public record Classify(double confidenceThreshold) {
+  }
+
+  /**
+   * 判断是否配置了可用的 API Key。
+   *
+   * @return true 表示 Key 非空白，可以真正发起模型调用
+   */
+  public boolean configured() {
+    return chat != null && chat.apiKey() != null && !chat.apiKey().isBlank();
+  }
+}

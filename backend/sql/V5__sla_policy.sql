@@ -1,6 +1,6 @@
 -- =============================================================
 -- V5 SLA 域：sla_policy
--- 依据：docs/ER图.md 4.8 / 5 索引设计（uk_priority）
+-- 依据：docs/数据库设计.md 4.8 / 5 索引设计（uk_priority）
 -- 说明：建单（T-01）按 ticket.urgency 匹配本表 priority，
 --      取 response_minutes / resolve_minutes 计算 ticket 的两个 deadline；
 --      优先级唯一由 uk_priority 兜底，不建物理 FK。

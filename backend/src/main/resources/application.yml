@@ -77,6 +77,46 @@ springdoc:
     display-request-duration: true
   packages-to-scan: com.servicedesk.controller
 
+# AI 模型：阿里云百炼 OpenAI 兼容端点。
+# api-key 为空时应用仍可启动，AI 接口统一返回 503；本地不配 Key 不影响其余功能。
+# 换供应商只改 AI_BASE_URL 与模型名，前提是兼容 /chat/completions 与 /embeddings。
+ai:
+  chat:
+    base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${DASHSCOPE_API_KEY:}
+    model: ${AI_CHAT_MODEL:qwen-plus}
+    # 分类、摘要需要稳定输出，温度取低值
+    temperature: 0.2
+    # 模型级读超时取场景最大值，场景级 8s/10s 由调用层控制
+    timeout: 30s
+    # 重试统一放调用层，关闭模型自带重试，避免一次超时被放大
+    max-retries: 0
+    # 默认关闭请求日志，防止 prompt 与业务数据进日志
+    log-requests: false
+  vision:
+    # imageUrls 非空时使用，连接与 Key 复用 chat
+    model: ${AI_VISION_MODEL:qwen-vl-plus}
+    temperature: 0.2
+    timeout: 30s
+  embedding:
+    base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${DASHSCOPE_API_KEY:}
+    model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
+    # 与 kb_chunk.embedding vector(1024) 绑定，改动必须整库重算
+    dimensions: 1024
+    timeout: 30s
+    max-retries: 0
+    # text-embedding-v4 单次最多 10 条
+    batch-size: 10
+    log-requests: false
+  timeout:
+    classify: 8s
+    suggest: 10s
+    agent-step: 30s
+  classify:
+    # 低于该置信度返回 needReview=true，不阻断建单
+    confidence-threshold: 0.65
+
 logging:
   level:
     com.servicedesk: INFO
