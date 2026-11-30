@@ -13,12 +13,19 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * AI 模型装配：文本、视觉、Embedding 三个 Bean。
+ * AI 模型装配：文本与 Embedding 两个 Bean。
  *
  * <p>
  * 属于公共配置层。职责只有一件——把 {@link AiProperties} 变成可注入的模型实例，
  * 业务代码不允许自己 {@code new} 模型，也不允许直接读 {@code ai.*} 配置。
  * 供应商是阿里云百炼的 OpenAI 兼容端点，因此统一使用 {@code langchain4j-open-ai}。
+ * </p>
+ *
+ * <p>
+ * 视觉模型不再单独建 Bean（2026-11-30 决策）：视觉与文本同供应商、同 Key、同 baseUrl，
+ * 由 {@code AiGateway} 在请求上用 {@code modelName(ai.vision.model)} 切换，避免两个
+ * HttpClient 实例，也避免为 {@code @Qualifier} 引入全局 Lombok 配置。
+ * 若将来视觉独立成供应商或需要单独的连接级超时，再恢复独立 Bean。
  * </p>
  *
  * <p>
@@ -59,21 +66,6 @@ public class AiModelConfig {
     AiProperties.Chat chat = properties.chat();
     return buildChat(chat, chat.model(), chat.temperature(),
         Objects.requireNonNullElse(chat.timeout(), MODEL_TIMEOUT));
-  }
-
-  /**
-   * 视觉模型，{@code imageUrls} 非空时使用，连接与 Key 复用文本模型。
-   *
-   * @param properties AI 配置
-   * @return 视觉 ChatModel，注入时需 {@code @Qualifier("visionChatModel")}
-   */
-  @Bean
-  public ChatModel visionChatModel(AiProperties properties) {
-    warnIfChatKeyMissing(properties);
-    AiProperties.Chat chat = properties.chat();
-    AiProperties.Vision vision = properties.vision();
-    return buildChat(chat, vision.model(), vision.temperature(),
-        Objects.requireNonNullElse(vision.timeout(), MODEL_TIMEOUT));
   }
 
   /**

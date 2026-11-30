@@ -5,7 +5,6 @@ import dev.langchain4j.model.embedding.EmbeddingModel;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 
 import java.time.Duration;
@@ -31,20 +30,19 @@ class AiModelConfigTest {
   @Autowired
   private ChatModel chatModel;
 
-  /** 视觉模型，按 Bean 名注入，验证双 ChatModel 不冲突。 */
-  @Autowired
-  @Qualifier("visionChatModel")
-  private ChatModel visionChatModel;
-
   /** 向量模型。 */
   @Autowired
   private EmbeddingModel embeddingModel;
 
   /**
-   * 校验模型名、维度、超时与阈值按 yml 绑定，且三个 Bean 都可注入。
+   * 校验模型名、维度、超时与阈值按 yml 绑定，且两个 Bean 都可注入。
+   *
+   * <p>
+   * 视觉模型按请求切 modelName，不再单独建 Bean，因此这里只断言配置项存在。
+   * </p>
    */
   @Test
-  @DisplayName("模型配置：文本 / 视觉 / 向量按 yml 绑定且 Bean 可用")
+  @DisplayName("模型配置：文本 / 向量按 yml 绑定且 Bean 可用，视觉只校验配置")
   void shouldBindModels() {
     assertThat(properties.chat().baseUrl()).isNotBlank();
     assertThat(properties.chat().model()).isEqualTo("qwen-plus");
@@ -60,7 +58,6 @@ class AiModelConfigTest {
     assertThat(properties.classify().confidenceThreshold()).isEqualTo(0.65);
 
     assertThat(chatModel).isNotNull();
-    assertThat(visionChatModel).isNotNull();
     assertThat(embeddingModel).isNotNull();
   }
 }
