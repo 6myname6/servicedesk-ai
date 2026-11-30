@@ -50,12 +50,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  *
  * <p>
  * 属于接口层测试：启动完整上下文，走真实拦截器与 MySQL，存储层用
- * {@link MockitoBean} 替身，避免单元测试依赖真实 OSS 账号与网络。
+ * {@link MockitoBean} 替身，避免单元测试依赖真实 COS 账号与网络。
  * 数据由用例自建，依赖 {@code @Transactional} 回滚。
  * </p>
  *
  * <p>
- * 覆盖四类风险：类型/大小校验（400/413）、OSS 故障降级（503 且不落库）、
+ * 覆盖四类风险：类型/大小校验（400/413）、COS 故障降级（503 且不落库）、
  * 删除权限（上传人 / 管理员 / 其他人 404）、删除顺序（先删对象后删记录）。
  * </p>
  */
@@ -132,7 +132,7 @@ class FileControllerTest {
    * @throws Exception MockMvc 调用异常
    */
   @Test
-  @DisplayName("上传：成功返回 OSS URL 并落库")
+  @DisplayName("上传：成功返回 COS URL 并落库")
   void shouldUploadFile() throws Exception {
     byte[] content = "hello".getBytes(StandardCharsets.UTF_8);
     MockMultipartFile file = new MockMultipartFile("file", "photo.jpg", "image/jpeg", content);
@@ -283,7 +283,7 @@ class FileControllerTest {
    * @throws Exception MockMvc 调用异常
    */
   @Test
-  @DisplayName("删除：上传人删除成功并清理 OSS 对象")
+  @DisplayName("删除：上传人删除成功并清理 COS 对象")
   void shouldDeleteOwnAttachment() throws Exception {
     TicketAttachment attachment = insertAttachment(uploader.getId());
 

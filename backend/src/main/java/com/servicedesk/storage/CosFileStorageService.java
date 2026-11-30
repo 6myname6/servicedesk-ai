@@ -1,8 +1,8 @@
 package com.servicedesk.storage;
 
-import com.aliyun.oss.ClientException;
-import com.aliyun.oss.OSSException;
-import com.aliyun.oss.model.ObjectMetadata;
+import com.qcloud.cos.exception.CosClientException;
+import com.qcloud.cos.exception.CosServiceException;
+import com.qcloud.cos.model.ObjectMetadata;
 import com.servicedesk.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,7 +17,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * 阿里云 OSS 文件存储实现。
+ * 腾讯云 COS 文件存储实现。
  *
  * <p>
  * 属于存储层实现。对象键规则见接口文档「文件上传」约定：
@@ -30,14 +30,14 @@ import java.util.regex.Pattern;
  * </p>
  * <ul>
  * <li>文件名只取扩展名参与拼装，用户输入的文件名不会进入对象键，避免路径穿越；</li>
- * <li>OSS 异常统一转 503，原始错误码只写日志，不暴露给调用方；</li>
+ * <li>COS 异常统一转 503，原始错误码只写日志，不暴露给调用方；</li>
  * <li>删除按 URL 反解对象键，因此 URL 前缀必须与当前配置一致，否则返回 400。</li>
  * </ul>
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class OssFileStorageService implements FileStorageService {
+public class CosFileStorageService implements FileStorageService {
 
   /** 对象键中的月份格式，例如 202610。 */
   private static final DateTimeFormatter MONTH_FORMATTER = DateTimeFormatter.ofPattern("yyyyMM");
@@ -48,24 +48,24 @@ public class OssFileStorageService implements FileStorageService {
   /** 客户端未提供 MIME 时的兜底值。 */
   private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
 
-  /** OSS 客户端提供者，延迟创建，便于测试替换。 */
-  private final OssClientProvider clientProvider;
+  /** COS 客户端提供者，延迟创建，便于测试替换。 */
+  private final CosClientProvider clientProvider;
 
-  /** OSS 配置，提供桶名与公网前缀。 */
-  private final OssProperties properties;
+  /** COS 配置，提供桶名与公网前缀。 */
+  private final CosProperties properties;
 
   /** 业务时钟，决定对象键中的月份，禁止使用系统默认时区。 */
   private final Clock clock;
 
   /**
-   * 上传文件到 OSS。
+   * 上传文件到 COS。
    *
    * @param bizType     业务目录，例如 {@code ticket} / {@code kb}
    * @param fileName    原始文件名，用于提取扩展名
    * @param contentType MIME 类型，为空时按 application/octet-stream
    * @param content     文件字节
    * @return 上传结果，含对象键与公网 URL
-   * @throws BusinessException 文件名缺扩展名或 OSS 调用失败时抛出（400 / 503）
+   * @throws BusinessException 文件名缺扩展名或 COS 调用失败时抛出（400 / 503）
    */
   @Override
   public StoredFile upload(String bizType, String fileName, String contentType, byte[] content) {
@@ -80,50 +80,50 @@ public class OssFileStorageService implements FileStorageService {
     try {
       clientProvider.getClient().putObject(
           properties.bucket(), objectKey, new ByteArrayInputStream(content), metadata);
-    } catch (OSSException e) {
-      log.error("上传 OSS 失败, bucket={}, objectKey={}, errorCode={}",
+    } catch (CosServiceException e) {
+      log.error("上传 COS 失败, bucket={}, objectKey={}, errorCode={}",
           properties.bucket(), objectKey, e.getErrorCode(), e);
       throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
-    } catch (ClientException e) {
-      log.error("上传 OSS 失败（客户端异常）, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
+    } catch (CosClientException e) {
+      log.error("上传 COS 失败（客户端异常）, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
       throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
     }
 
     String url = urlOf(objectKey);
-    log.info("上传 OSS 成功, bucket={}, objectKey={}, size={}", properties.bucket(), objectKey, content.length);
+    log.info("上传 COS 成功, bucket={}, objectKey={}, size={}", properties.bucket(), objectKey, content.length);
     return new StoredFile(objectKey, url);
   }
 
   /**
-   * 按公网 URL 删除 OSS 对象。
+   * 按公网 URL 删除 COS 对象。
    *
    * <p>
-   * 先按当前配置拼出前缀再反解对象键；OSS 的 deleteObject 对不存在的对象不报错，
+   * 先按当前配置拼出前缀再反解对象键；COS 的 deleteObject 对不存在的对象不报错，
    * 因此本方法天然幂等，调用方失败重试不会产生副作用。
    * </p>
    *
    * @param fileUrl 上传时返回的公网 URL
-   * @throws BusinessException URL 不属于当前存储时抛出 400；OSS 调用失败时抛出 503
+   * @throws BusinessException URL 不属于当前存储时抛出 400；COS 调用失败时抛出 503
    */
   @Override
   public void deleteByUrl(String fileUrl) {
-    String prefix = urlPrefix();
+    String prefix = publicUrlPrefix();
     String objectKey = stripPrefix(fileUrl, prefix);
     if (objectKey.isEmpty()) {
-      log.warn("删除 OSS 对象失败：URL 不合法, prefix={}", prefix);
+      log.warn("删除 COS 对象失败：URL 不合法, prefix={}", prefix);
       throw new BusinessException(400, "文件地址不合法");
     }
     try {
       clientProvider.getClient().deleteObject(properties.bucket(), objectKey);
-    } catch (OSSException e) {
-      log.error("删除 OSS 对象失败, bucket={}, objectKey={}, errorCode={}",
+    } catch (CosServiceException e) {
+      log.error("删除 COS 对象失败, bucket={}, objectKey={}, errorCode={}",
           properties.bucket(), objectKey, e.getErrorCode(), e);
       throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
-    } catch (ClientException e) {
-      log.error("删除 OSS 对象失败（客户端异常）, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
+    } catch (CosClientException e) {
+      log.error("删除 COS 对象失败（客户端异常）, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
       throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
     }
-    log.info("删除 OSS 对象成功, bucket={}, objectKey={}", properties.bucket(), objectKey);
+    log.info("删除 COS 对象成功, bucket={}, objectKey={}", properties.bucket(), objectKey);
   }
 
   /**
@@ -174,7 +174,7 @@ public class OssFileStorageService implements FileStorageService {
    * @return 公网 URL
    */
   private String urlOf(String objectKey) {
-    return urlPrefix() + objectKey;
+    return publicUrlPrefix() + objectKey;
   }
 
   /**
@@ -182,25 +182,25 @@ public class OssFileStorageService implements FileStorageService {
    *
    * <p>
    * 配了 {@code public-url-prefix} 时直接用它（CDN / 自定义域名）；
-   * 否则按 {@code {scheme}://{bucket}.{endpoint}/} 拼装。
+   * 否则按 {@code https://{bucket}.cos.{region}.myqcloud.com/} 拼装。
    * </p>
    *
-   * @return 形如 {@code https://bucket.oss-cn-hangzhou.aliyuncs.com/} 的前缀
+   * @return 形如 {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/} 的前缀
    * @throws BusinessException 配置缺失时抛出 503
    */
-  private String urlPrefix() {
+  @Override
+  public String publicUrlPrefix() {
     String configuredPrefix = trimToNull(properties.publicUrlPrefix());
     if (configuredPrefix != null) {
       return stripTrailingSlash(configuredPrefix) + "/";
     }
-    String endpoint = trimToNull(properties.endpoint());
-    if (endpoint == null || !isNotBlank(properties.bucket())) {
+    String region = trimToNull(properties.region());
+    if (region == null || !isNotBlank(properties.bucket())) {
       log.error("对象存储未配置，无法生成文件 URL");
       throw new BusinessException(503, "文件存储服务未配置，请联系管理员");
     }
-    String scheme = endpoint.startsWith("http://") ? "http" : "https";
-    String host = endpoint.replaceFirst("^https?://", "");
-    return scheme + "://" + properties.bucket() + "." + stripTrailingSlash(host) + "/";
+    String host = region.replaceFirst("^https?://", "");
+    return "https://" + properties.bucket() + ".cos." + stripTrailingSlash(host) + ".myqcloud.com/";
   }
 
   /**

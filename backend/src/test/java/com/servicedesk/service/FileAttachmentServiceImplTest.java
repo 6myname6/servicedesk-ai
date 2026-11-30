@@ -40,7 +40,7 @@ import static org.mockito.Mockito.when;
  * 附件服务的单元测试。
  *
  * <p>
- * 属于业务层测试。覆盖集成测试难以触发的分支：写库失败后补偿删除 OSS 对象、
+ * 属于业务层测试。覆盖集成测试难以触发的分支：写库失败后补偿删除 COS 对象、
  * 先删对象再删记录的顺序约束、越权时不触碰存储层。时钟固定为
  * 2026-11-16 10:00（东八区），断言落库的上传时间。
  * </p>
@@ -128,7 +128,7 @@ class FileAttachmentServiceImplTest {
    * 写库失败必须补偿删除已上传对象，避免产生孤儿文件。
    */
   @Test
-  @DisplayName("上传：写库失败补偿删除 OSS 对象并返回 500")
+  @DisplayName("上传：写库失败补偿删除 COS 对象并返回 500")
   void shouldCompensateWhenInsertFails() {
     MockMultipartFile file = new MockMultipartFile("file", "photo.jpg", "image/jpeg", new byte[] { 1 });
     when(fileStorageService.upload(anyString(), anyString(), anyString(), any(byte[].class)))
@@ -149,7 +149,7 @@ class FileAttachmentServiceImplTest {
    * 删除顺序必须是「先删对象、再删记录」，否则中途失败会留下无法重试的孤儿记录。
    */
   @Test
-  @DisplayName("删除：先删 OSS 对象再删记录")
+  @DisplayName("删除：先删 COS 对象再删记录")
   void shouldDeleteObjectBeforeRecord() {
     TicketAttachment attachment = attachment(5L, CURRENT_USER_ID);
     when(attachmentMapper.selectById(5L)).thenReturn(attachment);

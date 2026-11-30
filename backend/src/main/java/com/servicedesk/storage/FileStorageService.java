@@ -6,7 +6,7 @@ import com.servicedesk.common.exception.BusinessException;
  * 文件存储抽象：屏蔽具体存储介质，业务层只依赖本接口。
  *
  * <p>
- * 属于存储层。本期实现为阿里云 OSS（{@link OssFileStorageService}）；
+ * 属于存储层。本期实现为腾讯云 COS（{@link CosFileStorageService}）；
  * 若后续换 MinIO / S3，只需新增实现类，表结构与接口契约不变。
  * </p>
  *
@@ -49,4 +49,17 @@ public interface FileStorageService {
    * @throws BusinessException URL 不属于当前存储时抛出 400；存储未配置或调用失败时抛出 503
    */
   void deleteByUrl(String fileUrl);
+
+  /**
+   * 返回当前存储的公网 URL 前缀。
+   *
+   * <p>
+   * 供需要判断「地址是否属于本系统存储」的场景使用，例如 AI 视觉输入的图片白名单：
+   * 只有本前缀开头的地址才允许传给模型，避免把任意 URL 当成图片输入。
+   * </p>
+   *
+   * @return 形如 {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/}，固定以 {@code /} 结尾
+   * @throws BusinessException 存储未配置时抛出 503，调用方需自行决定是否降级
+   */
+  String publicUrlPrefix();
 }

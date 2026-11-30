@@ -17,7 +17,7 @@ import java.time.LocalDateTime;
  * </p>
  *
  * <p>
- * 手工文章与上传文档的差异只体现在 {@link #fileUrl}：上传文档保留 OSS 原文件地址，
+ * 手工文章与上传文档的差异只体现在 {@link #fileUrl}：上传文档保留 COS 原文件地址，
  * 手工文章为 {@code null}。上传接口先插入 {@code status=PARSING}、{@link #content} 为空串的记录，
  * 解析完成后由异步任务回填正文与状态，因此 {@code content} 在数据库层是 NOT NULL。
  * </p>
@@ -47,7 +47,7 @@ public class KbArticle {
   /** 来源说明，可空：手册 / 历史工单 / 自写。 */
   private String source;
 
-  /** 原始文件 OSS 地址，可空；手工文章为 null，上传文档保留原文件地址。 */
+  /** 原始文件 COS 地址，可空；手工文章为 null，上传文档保留原文件地址。 */
   private String fileUrl;
 
   /** 索引状态：PENDING / PARSING / INDEXING / READY / FAILED，默认 PENDING。 */

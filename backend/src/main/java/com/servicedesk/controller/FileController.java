@@ -38,7 +38,7 @@ public class FileController {
   private final FileAttachmentService fileAttachmentService;
 
   /**
-   * 上传文件，写入 OSS 并返回可访问 URL。
+   * 上传文件，写入 COS 并返回可访问 URL。
    *
    * @param file    文件，multipart 字段名 {@code file}
    * @param bizType 业务类型 {@code TICKET}（默认）/ {@code KB}
@@ -54,7 +54,7 @@ public class FileController {
   }
 
   /**
-   * 删除附件（记录 + OSS 对象）。
+   * 删除附件（记录 + COS 对象）。
    *
    * @param id 附件 ID
    * @return 无数据成功响应

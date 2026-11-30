@@ -16,7 +16,7 @@ import java.time.LocalDateTime;
  * </p>
  *
  * <p>
- * 只存元数据与 OSS 公网 URL，不存文件本体；{@code ticket_id} 允许为 null，
+ * 只存元数据与 COS 公网 URL，不存文件本体；{@code ticket_id} 允许为 null，
  * 表示上传完成但尚未建单（建单时按 {@code imageUrls} 回填）。
  * </p>
  */

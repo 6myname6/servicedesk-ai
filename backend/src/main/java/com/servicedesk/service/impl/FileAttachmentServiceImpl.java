@@ -28,9 +28,9 @@ import java.util.Objects;
  * 附件服务实现。
  *
  * <p>
- * 属于业务实现层。上传链路：校验 → 写 OSS → 写库；写库失败时补偿删除 OSS 对象，
+ * 属于业务实现层。上传链路：校验 → 写 COS → 写库；写库失败时补偿删除 COS 对象，
  * 避免产生「文件在、记录不在」的孤儿文件。删除链路：先写 ATTACH 事件（仅已关联工单），
- * 再删 OSS 对象与库记录，三步同一事务；对象删除幂等，失败可重试。
+ * 再删 COS 对象与库记录，三步同一事务；对象删除幂等，失败可重试。
  * </p>
  *
  * <p>
@@ -46,7 +46,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
     /** 客户端未提供文件名时的兜底展示名。 */
     private static final String DEFAULT_FILE_NAME = "file";
 
-    /** 客户端未提供 MIME 时的兜底值，与 OSS 实现保持一致。 */
+    /** 客户端未提供 MIME 时的兜底值，与 COS 实现保持一致。 */
     private static final String DEFAULT_CONTENT_TYPE = "application/octet-stream";
 
     /** ticket_attachment.file_name 的字段长度上限。 */
@@ -58,7 +58,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
     /** 附件 Mapper。 */
     private final TicketAttachmentMapper attachmentMapper;
 
-    /** 文件存储抽象，本期为 OSS 实现。 */
+    /** 文件存储抽象，本期为 COS 实现。 */
     private final FileStorageService fileStorageService;
 
     /** 业务时钟，写入上传时间用，禁止使用系统默认时区。 */
@@ -68,7 +68,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
     private final TicketAttachEventWriter ticketAttachEventWriter;
 
     /**
-     * 上传附件：校验白名单与大小后写入 OSS，再落元数据。
+     * 上传附件：校验白名单与大小后写入 COS，再落元数据。
      *
      * @param file    上传文件
      * @param bizType 业务类型，缺省 TICKET
@@ -99,7 +99,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
         try {
             attachmentMapper.insert(attachment);
         } catch (RuntimeException e) {
-            log.error("附件元数据写入失败，开始补偿删除 OSS 对象, objectKey={}, uploaderId={}",
+            log.error("附件元数据写入失败，开始补偿删除 COS 对象, objectKey={}, uploaderId={}",
                     stored.objectKey(), uploaderId, e);
             compensateDelete(stored);
             throw new BusinessException(500, "附件保存失败，请稍后重试");
@@ -197,7 +197,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
     }
 
     /**
-     * 补偿删除已上传的 OSS 对象。
+     * 补偿删除已上传的 COS 对象。
      *
      * <p>
      * 补偿本身失败只记 error，不覆盖原始的「写库失败」异常，避免调用方看到错误的原因。
@@ -209,7 +209,7 @@ public class FileAttachmentServiceImpl implements FileAttachmentService {
         try {
             fileStorageService.deleteByUrl(stored.url());
         } catch (RuntimeException e) {
-            log.error("补偿删除 OSS 对象失败，需人工清理, objectKey={}", stored.objectKey(), e);
+            log.error("补偿删除 COS 对象失败，需人工清理, objectKey={}", stored.objectKey(), e);
         }
     }
 

@@ -84,7 +84,7 @@ flowchart LR
 | 前端 | Vue 3 + Vite + Pinia + Element Plus |
 | 鉴权 | JWT + 拦截器 + ThreadLocal 用户上下文 |
 | 向量 | PostgreSQL 16 + pgvector（`vector(1024)`，HNSW 召回） |
-| 对象存储 | 阿里云 OSS（附件 / 知识库文档；`FileStorageService` 接口可替换 MinIO/S3） |
+| 对象存储 | 腾讯云 COS（附件 / 知识库文档；`FileStorageService` 接口可替换 MinIO/S3） |
 | 部署 | nginx 静态托管 + 本地脚本（`deploy/`） |
 
 ## 本地启动

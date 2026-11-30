@@ -1,7 +1,7 @@
 import http from './http'
 
 /**
- * 上传附件到服务端（当前实现为阿里云 OSS）。
+ * 上传附件到服务端（当前实现为腾讯云 COS）。
  *
  * @param {File} file 文件对象
  * @param {string} [bizType='TICKET'] 业务类型 TICKET / KB

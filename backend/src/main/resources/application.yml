@@ -48,17 +48,19 @@ jwt:
   secret: ${JWT_SECRET:servicedesk-ai-dev-only-secret-key-0123456789abcdef}
   expire-seconds: 604800
 
-# 附件存储：阿里云 OSS。缺任一项时上传/删除返回 503，不影响其他接口启动。
-# 本地演示若暂无 OSS 账号，可留空，用单测的 mock 覆盖存储分支。
+# 附件存储：腾讯云 COS。缺任一项时上传/删除返回 503，不影响其他接口启动。
+# 本地演示若暂无 COS 账号，可留空密钥，用单测的 mock 覆盖存储分支。
 storage:
-  oss:
-    # 例：oss-cn-hangzhou.aliyuncs.com（可带 https:// 前缀）
-    endpoint: ${OSS_ENDPOINT:oss-cn-beijing.aliyuncs.com}
-    bucket: ${OSS_BUCKET:servicedesk-ai}
-    access-key-id: ${OSS_ACCESS_KEY_ID:}
-    access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
-    # 可选：CDN 或自定义域名；为空时按 https://{bucket}.{endpoint}/{key} 拼公网地址
-    public-url-prefix: ${OSS_PUBLIC_URL_PREFIX:}
+  cos:
+    # 地域，例：ap-guangzhou
+    region: ${COS_REGION:ap-guangzhou}
+    # 存储桶名（含 APPID 后缀）
+    bucket: ${COS_BUCKET:servicedesk-ai-1510952277}
+    # 腾讯云 API 密钥，从环境变量注入，禁止写进仓库
+    secret-id: ${TENCENTCLOUD_SECRET_ID:}
+    secret-key: ${TENCENTCLOUD_SECRET_KEY:}
+    # 可选：CDN 或自定义域名；为空时按 https://{bucket}.cos.{region}.myqcloud.com/{key} 拼公网地址
+    public-url-prefix: ${COS_PUBLIC_URL_PREFIX:}
 
 app:
   client-ip:

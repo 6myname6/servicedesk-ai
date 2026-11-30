@@ -23,7 +23,7 @@ public class AttachmentVO {
   /** 原始文件名，用于前端展示与下载命名。 */
   private final String fileName;
 
-  /** OSS 公网访问 URL。 */
+  /** COS 公网访问 URL。 */
   private final String fileUrl;
 
   /** 文件大小（字节）。 */

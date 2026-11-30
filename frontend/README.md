@@ -62,7 +62,7 @@ npm run dev          # http://127.0.0.1:5173
 ### 已知边界（不是前端可以绕过的）
 
 - **客户/设备下拉仅主管与管理员可用**：后端客户档案查询限定 `SUPERVISOR`/`ADMIN`，报修人与工程师建单时改为填写客户 ID（演示数据 1-30）。
-- **附件上传依赖 OSS**：`storage.oss.access-key-id/secret` 未配置时后端返回 503，页面会提示失败，但不阻塞建单。
+- **附件上传依赖 COS**：`storage.cos.secret-id/secret-key`（环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`）未配置时后端返回 503，页面会提示失败，但不阻塞建单。
 - **私信未实现**：RC-002 只更新了文档，代码尚未落地，详情页不显示私信入口。
 - **AI 知识建议**：接口 7.2 未实现，详情页保留原型数据并标注。
 

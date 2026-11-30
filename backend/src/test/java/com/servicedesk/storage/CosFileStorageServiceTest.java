@@ -1,8 +1,8 @@
 package com.servicedesk.storage;
 
-import com.aliyun.oss.ClientException;
-import com.aliyun.oss.OSS;
-import com.aliyun.oss.model.ObjectMetadata;
+import com.qcloud.cos.COSClient;
+import com.qcloud.cos.exception.CosClientException;
+import com.qcloud.cos.model.ObjectMetadata;
 import com.servicedesk.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,39 +29,39 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * OSS 存储实现的单元测试。
+ * COS 存储实现的单元测试。
  *
  * <p>
- * 属于存储层测试。OSS 客户端整体 mock，不触网；时钟固定为 2026-10-27 09:00（东八区），
+ * 属于存储层测试。COS 客户端整体 mock，不触网；时钟固定为 2026-10-27 09:00（东八区），
  * 断言对象键里的月份为 {@code 202610}，避免用例跨月失效。
  * </p>
  */
 @ExtendWith(MockitoExtension.class)
-class OssFileStorageServiceTest {
+class CosFileStorageServiceTest {
 
   /** 固定时钟：2026-10-27 09:00:00（Asia/Shanghai）。 */
   private static final Clock FIXED_CLOCK = Clock.fixed(
       Instant.parse("2026-10-27T01:00:00Z"), ZoneId.of("Asia/Shanghai"));
 
   /** 测试桶名。 */
-  private static final String BUCKET = "servicedesk-ai";
+  private static final String BUCKET = "servicedesk-ai-1510952277";
 
-  /** 测试地域节点。 */
-  private static final String ENDPOINT = "oss-cn-hangzhou.aliyuncs.com";
+  /** 测试地域。 */
+  private static final String REGION = "ap-guangzhou";
 
-  /** OSS 客户端替身。 */
+  /** COS 客户端替身。 */
   @Mock
-  private OSS oss;
+  private COSClient cos;
 
   /** 客户端提供者替身。 */
   @Mock
-  private OssClientProvider clientProvider;
+  private CosClientProvider clientProvider;
 
   /** 被测实现，每个用例按不同配置重建。 */
-  private OssFileStorageService storageService;
+  private CosFileStorageService storageService;
 
   /** 当前用例的配置。 */
-  private OssProperties properties;
+  private CosProperties properties;
 
   /**
    * 准备默认配置（无 CDN 前缀）。
@@ -69,8 +69,8 @@ class OssFileStorageServiceTest {
   @BeforeEach
   void setUp() {
     TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
-    properties = new OssProperties(ENDPOINT, BUCKET, "ak", "sk", null);
-    storageService = new OssFileStorageService(clientProvider, properties, FIXED_CLOCK);
+    properties = new CosProperties(REGION, BUCKET, "secretId", "secretKey", null);
+    storageService = new CosFileStorageService(clientProvider, properties, FIXED_CLOCK);
   }
 
   /**
@@ -79,20 +79,21 @@ class OssFileStorageServiceTest {
   @Test
   @DisplayName("上传：对象键含月份与 UUID，URL 按桶域名拼接")
   void shouldUploadWithGeneratedObjectKey() {
-    when(clientProvider.getClient()).thenReturn(oss);
+    when(clientProvider.getClient()).thenReturn(cos);
     byte[] content = "hello".getBytes();
 
     StoredFile stored = storageService.upload("ticket", "photo.JPG", "image/jpeg", content);
 
     ArgumentCaptor<String> keyCaptor = ArgumentCaptor.forClass(String.class);
     ArgumentCaptor<ObjectMetadata> metadataCaptor = ArgumentCaptor.forClass(ObjectMetadata.class);
-    verify(oss).putObject(eq(BUCKET), keyCaptor.capture(),
+    verify(cos).putObject(eq(BUCKET), keyCaptor.capture(),
         any(InputStream.class), metadataCaptor.capture());
 
     String objectKey = keyCaptor.getValue();
     assertThat(objectKey).matches("ticket/202610/[0-9a-f]{32}\\.jpg");
     assertThat(stored.objectKey()).isEqualTo(objectKey);
-    assertThat(stored.url()).isEqualTo("https://" + BUCKET + "." + ENDPOINT + "/" + objectKey);
+    assertThat(stored.url())
+        .isEqualTo("https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/" + objectKey);
     assertThat(metadataCaptor.getValue().getContentType()).isEqualTo("image/jpeg");
     assertThat(metadataCaptor.getValue().getContentLength()).isEqualTo(content.length);
   }
@@ -103,10 +104,10 @@ class OssFileStorageServiceTest {
   @Test
   @DisplayName("上传：配置 public-url-prefix 时使用自定义域名")
   void shouldUsePublicUrlPrefix() {
-    OssProperties cdnProperties = new OssProperties(ENDPOINT, BUCKET, "ak", "sk",
+    CosProperties cdnProperties = new CosProperties(REGION, BUCKET, "secretId", "secretKey",
         "https://cdn.example.com/");
-    storageService = new OssFileStorageService(clientProvider, cdnProperties, FIXED_CLOCK);
-    when(clientProvider.getClient()).thenReturn(oss);
+    storageService = new CosFileStorageService(clientProvider, cdnProperties, FIXED_CLOCK);
+    when(clientProvider.getClient()).thenReturn(cos);
 
     StoredFile stored = storageService.upload("kb", "guide.pdf", "application/pdf", new byte[] { 1 });
 
@@ -114,17 +115,17 @@ class OssFileStorageServiceTest {
   }
 
   /**
-   * 删除按 URL 反解对象键，调用 OSS 删除。
+   * 删除按 URL 反解对象键，调用 COS 删除。
    */
   @Test
   @DisplayName("删除：按 URL 反解对象键并调用 deleteObject")
   void shouldDeleteByUrl() {
-    when(clientProvider.getClient()).thenReturn(oss);
-    String url = "https://" + BUCKET + "." + ENDPOINT + "/ticket/202610/abc.jpg";
+    when(clientProvider.getClient()).thenReturn(cos);
+    String url = "https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/ticket/202610/abc.jpg";
 
     storageService.deleteByUrl(url);
 
-    verify(oss).deleteObject(BUCKET, "ticket/202610/abc.jpg");
+    verify(cos).deleteObject(BUCKET, "ticket/202610/abc.jpg");
   }
 
   /**
@@ -139,14 +140,14 @@ class OssFileStorageServiceTest {
   }
 
   /**
-   * OSS 客户端异常转 503，不把 SDK 细节抛给调用方。
+   * COS 客户端异常转 503，不把 SDK 细节抛给调用方。
    */
   @Test
-  @DisplayName("上传：OSS 客户端异常返回 503")
-  void shouldMapOssFailureTo503() {
-    when(clientProvider.getClient()).thenReturn(oss);
-    doThrow(new ClientException("network unreachable"))
-        .when(oss).putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class));
+  @DisplayName("上传：COS 客户端异常返回 503")
+  void shouldMapCosFailureTo503() {
+    when(clientProvider.getClient()).thenReturn(cos);
+    doThrow(new CosClientException("network unreachable"))
+        .when(cos).putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class));
 
     assertThatThrownBy(() -> storageService.upload("ticket", "a.jpg", "image/jpeg", new byte[] { 1 }))
         .isInstanceOfSatisfying(BusinessException.class, ex -> {
