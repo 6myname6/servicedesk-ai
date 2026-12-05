@@ -1,8 +1,9 @@
 package com.servicedesk.mapper;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.servicedesk.entity.KbArticle;
 import com.servicedesk.entity.LlmCall;
+import com.servicedesk.entity.kb.KbArticle;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

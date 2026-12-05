@@ -1,8 +1,8 @@
 package com.servicedesk.service.support;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.servicedesk.entity.KbArticle;
 import com.servicedesk.entity.enums.KbArticleStatus;
+import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
 import com.servicedesk.service.ai.KbIndexService;
 import org.junit.jupiter.api.BeforeEach;
@@ -158,7 +158,7 @@ class KbIndexRecoverJobTest {
     /**
      * 造一条指定状态的过期文章。
      *
-     * @param status       初始状态
+     * @param status     初始状态
      * @param minutesAgo 最后更新于多少分钟前
      * @return 已落库的文章
      */

@@ -3,9 +3,9 @@ package com.servicedesk.controller;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicedesk.common.context.LoginUser;
-import com.servicedesk.entity.KbArticle;
 import com.servicedesk.entity.SysUser;
 import com.servicedesk.entity.enums.Role;
+import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.security.JwtUtil;
@@ -106,8 +106,8 @@ class KbArticleControllerTest {
     @DisplayName("列表：未登录返回 401")
     void shouldRejectListWithoutToken() throws Exception {
         mockMvc.perform(get("/kb/articles"))
-            .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.code").value(401));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(401));
     }
 
     /**
@@ -120,8 +120,8 @@ class KbArticleControllerTest {
     void shouldRejectListByEngineer() throws Exception {
         mockMvc.perform(get("/kb/articles")
                 .header("Authorization", bearerOf(engineer.getId(), Role.ENGINEER)))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value(403));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
     }
 
     /**
@@ -137,11 +137,11 @@ class KbArticleControllerTest {
 
         mockMvc.perform(get("/kb/articles").param("status", "ready")
                 .header("Authorization", bearerOf(supervisor.getId(), Role.SUPERVISOR)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.code").value(200))
-            .andExpect(jsonPath("$.data.total").value(1))
-            .andExpect(jsonPath("$.data.records[0].title").value("空压机异响排查手册"))
-            .andExpect(jsonPath("$.data.records[0].content").doesNotExist());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].title").value("空压机异响排查手册"))
+                .andExpect(jsonPath("$.data.records[0].content").doesNotExist());
     }
 
     /**
@@ -154,8 +154,8 @@ class KbArticleControllerTest {
     void shouldRejectOversizedPage() throws Exception {
         mockMvc.perform(get("/kb/articles").param("size", "101")
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.code").value(400));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 
     /**
@@ -170,13 +170,13 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("空压机异响排查手册", "设备手册", "## 常见原因", "厂商手册 V2"))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.id").isNumber())
-            .andExpect(jsonPath("$.data.status").value("PENDING"))
-            .andExpect(jsonPath("$.data.chunkCount").value(0))
-            .andExpect(jsonPath("$.data.version").value(1))
-            .andExpect(jsonPath("$.data.createdAt").isNotEmpty())
-            .andExpect(jsonPath("$.data.updatedAt").isNotEmpty());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").isNumber())
+                .andExpect(jsonPath("$.data.status").value("PENDING"))
+                .andExpect(jsonPath("$.data.chunkCount").value(0))
+                .andExpect(jsonPath("$.data.version").value(1))
+                .andExpect(jsonPath("$.data.createdAt").isNotEmpty())
+                .andExpect(jsonPath("$.data.updatedAt").isNotEmpty());
 
         KbArticle saved = findByTitle("空压机异响排查手册");
         assertThat(saved).isNotNull();
@@ -195,8 +195,8 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("   ", null, "正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.code").value(400));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 
     /**
@@ -211,8 +211,8 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("手册", "分类".repeat(17), "正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.code").value(400));
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400));
     }
 
     /**
@@ -227,9 +227,9 @@ class KbArticleControllerTest {
 
         mockMvc.perform(get("/kb/articles/{id}", article.getId())
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.id").value(article.getId()))
-            .andExpect(jsonPath("$.data.content").value("## 常见原因"));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(article.getId()))
+                .andExpect(jsonPath("$.data.content").value("## 常见原因"));
     }
 
     /**
@@ -242,9 +242,9 @@ class KbArticleControllerTest {
     void shouldReturn404WhenDetailMissingArticle() throws Exception {
         mockMvc.perform(get("/kb/articles/{id}", 999_999_999L)
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.code").value(404))
-            .andExpect(jsonPath("$.message").value("知识文章不存在"));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404))
+                .andExpect(jsonPath("$.message").value("知识文章不存在"));
     }
 
     /**
@@ -261,9 +261,9 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("空压机手册", "设备手册", "## 新正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("PENDING"))
-            .andExpect(jsonPath("$.data.version").value(3));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PENDING"))
+                .andExpect(jsonPath("$.data.version").value(3));
 
         KbArticle saved = kbArticleMapper.selectById(article.getId());
         assertThat(saved.getStatus()).isEqualTo("PENDING");
@@ -285,9 +285,9 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("空压机手册", "历史工单", "## 正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.status").value("PENDING"))
-            .andExpect(jsonPath("$.data.version").value(2));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PENDING"))
+                .andExpect(jsonPath("$.data.version").value(2));
     }
 
     /**
@@ -304,10 +304,10 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("空压机手册（V2）", "设备手册", "## 正文", "厂商手册 V3"))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.title").value("空压机手册（V2）"))
-            .andExpect(jsonPath("$.data.status").value("READY"))
-            .andExpect(jsonPath("$.data.version").value(3));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.title").value("空压机手册（V2）"))
+                .andExpect(jsonPath("$.data.status").value("READY"))
+                .andExpect(jsonPath("$.data.version").value(3));
     }
 
     /**
@@ -324,7 +324,7 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("空压机手册", null, "## 正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk());
+                .andExpect(status().isOk());
 
         assertThat(kbArticleMapper.selectById(article.getId()).getCategory()).isNull();
     }
@@ -341,8 +341,8 @@ class KbArticleControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(saveBody("任意文章", null, "正文", null))
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.code").value(404));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
     }
 
     /**
@@ -357,8 +357,8 @@ class KbArticleControllerTest {
 
         mockMvc.perform(delete("/kb/articles/{id}", article.getId())
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.code").value(200));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
 
         assertThat(kbArticleMapper.selectById(article.getId())).isNull();
     }
@@ -373,8 +373,8 @@ class KbArticleControllerTest {
     void shouldReturn404WhenDeleteMissingArticle() throws Exception {
         mockMvc.perform(delete("/kb/articles/{id}", 999_999_999L)
                 .header("Authorization", bearerOf(admin.getId(), Role.ADMIN)))
-            .andExpect(status().isNotFound())
-            .andExpect(jsonPath("$.code").value(404));
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
     }
 
     /**
@@ -389,8 +389,8 @@ class KbArticleControllerTest {
 
         mockMvc.perform(delete("/kb/articles/{id}", article.getId())
                 .header("Authorization", bearerOf(engineer.getId(), Role.ENGINEER)))
-            .andExpect(status().isForbidden())
-            .andExpect(jsonPath("$.code").value(403));
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(403));
 
         assertThat(kbArticleMapper.selectById(article.getId())).isNotNull();
     }
@@ -406,7 +406,7 @@ class KbArticleControllerTest {
      * @throws Exception JSON 序列化异常
      */
     private String saveBody(String title, String category, String content, String source)
-        throws Exception {
+            throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("title", title);
         body.put("category", category);
@@ -457,7 +457,7 @@ class KbArticleControllerTest {
      * @return 插入后的文章实体（含自增 ID）
      */
     private KbArticle insertArticle(String title, String category, String content, String status,
-        int version, String errorMessage) {
+            int version, String errorMessage) {
         KbArticle article = new KbArticle();
         article.setTitle(title);
         article.setCategory(category);
@@ -478,6 +478,6 @@ class KbArticleControllerTest {
      */
     private KbArticle findByTitle(String title) {
         return kbArticleMapper.selectOne(Wrappers.<KbArticle>lambdaQuery()
-            .eq(KbArticle::getTitle, title));
+                .eq(KbArticle::getTitle, title));
     }
 }

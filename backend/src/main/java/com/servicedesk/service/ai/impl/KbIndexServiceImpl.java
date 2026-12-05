@@ -6,8 +6,8 @@ import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.servicedesk.common.exception.BusinessException;
-import com.servicedesk.entity.KbArticle;
 import com.servicedesk.entity.enums.KbArticleStatus;
+import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
 import com.servicedesk.service.ai.KbIndexService;
 import com.servicedesk.service.support.KbDocumentTextExtractor;

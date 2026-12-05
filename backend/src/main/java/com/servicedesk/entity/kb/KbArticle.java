@@ -1,4 +1,4 @@
-package com.servicedesk.entity;
+package com.servicedesk.entity.kb;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;

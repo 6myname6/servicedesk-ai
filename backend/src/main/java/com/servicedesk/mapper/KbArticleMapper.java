@@ -1,7 +1,7 @@
 package com.servicedesk.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
-import com.servicedesk.entity.KbArticle;
+import com.servicedesk.entity.kb.KbArticle;
 
 /**
  * 知识文章 Mapper，继承 {@link BaseMapper} 获得单表 CRUD 能力。

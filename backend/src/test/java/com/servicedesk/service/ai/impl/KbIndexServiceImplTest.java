@@ -2,8 +2,8 @@ package com.servicedesk.service.ai.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.servicedesk.common.exception.BusinessException;
-import com.servicedesk.entity.KbArticle;
 import com.servicedesk.entity.enums.KbArticleStatus;
+import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
 import com.servicedesk.service.ai.KbIndexService;
 import com.servicedesk.service.support.KbDocumentTextExtractor;
@@ -77,7 +77,7 @@ class KbIndexServiceImplTest {
     @DisplayName("解析：正文与状态同时写入，状态为 INDEXING")
     void shouldWriteContentAndMoveToIndexing() {
         KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
-        when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] {1, 2, 3});
+        when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] { 1, 2, 3 });
         when(textExtractor.extract(eq("pdf"), any(byte[].class))).thenReturn("空压机维护步骤");
 
         kbIndexService.parseAndIndex(article.getId());
@@ -137,7 +137,7 @@ class KbIndexServiceImplTest {
     @DisplayName("解析：正文为空落 FAILED 并提示扫描件")
     void shouldMarkFailedWhenTextBlank() {
         KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
-        when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] {1});
+        when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] { 1 });
         when(textExtractor.extract(eq("pdf"), any(byte[].class))).thenReturn("   ");
 
         kbIndexService.parseAndIndex(article.getId());

@@ -36,6 +36,21 @@ spring:
           min-idle: 0
           max-wait: 2s
 
+# PostgreSQL 16 + pgvector：只承载 kb_chunk 一张表，与 MySQL 是两个独立数据源，
+# 由 common/config/DataSourceConfig 手工装配（声明自定义 DataSource 后自动配置会整体退出）。
+# stringtype=unspecified 让 JDBC 把 String 参数按「未定类型」发送，
+# 否则写入 vector 列会报 "column embedding is of type vector but expression is of type character varying"。
+pg:
+  datasource:
+    url: jdbc:postgresql://localhost:5432/servicedesk_kb?currentSchema=public&stringtype=unspecified
+    username: ${PG_USER:postgres}
+    password: ${PG_PASSWORD:123456}
+    driver-class-name: org.postgresql.Driver
+    # 索引线程池最多 4 线程，池子比 MySQL 小一个量级，避免白占 PG 连接
+    hikari:
+      pool-name: pg-pool
+      maximum-pool-size: 4
+
 mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
