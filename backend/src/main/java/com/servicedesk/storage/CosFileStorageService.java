@@ -2,6 +2,7 @@ package com.servicedesk.storage;
 
 import com.qcloud.cos.exception.CosClientException;
 import com.qcloud.cos.exception.CosServiceException;
+import com.qcloud.cos.model.COSObject;
 import com.qcloud.cos.model.ObjectMetadata;
 import com.servicedesk.common.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
@@ -9,6 +10,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
@@ -31,7 +34,7 @@ import java.util.regex.Pattern;
  * <ul>
  * <li>文件名只取扩展名参与拼装，用户输入的文件名不会进入对象键，避免路径穿越；</li>
  * <li>COS 异常统一转 503，原始错误码只写日志，不暴露给调用方；</li>
- * <li>删除按 URL 反解对象键，因此 URL 前缀必须与当前配置一致，否则返回 400。</li>
+ * <li>删除与下载都按 URL 反解对象键，因此 URL 前缀必须与当前配置一致，否则返回 400。</li>
  * </ul>
  */
 @Slf4j
@@ -127,6 +130,52 @@ public class CosFileStorageService implements FileStorageService {
   }
 
   /**
+   * 按公网 URL 下载 COS 对象。
+   *
+   * <p>
+   * 与删除共用同一套前缀反解，保证只读取本系统桶内的对象；对象不存在单独转 404，
+   * 调用方据此提示「请重新上传」而不是「稍后重试」。全量读入内存，与知识库 20MB 的单文件上限匹配。
+   * </p>
+   *
+   * @param fileUrl 上传时返回的公网 URL
+   * @return 文件字节
+   * @throws BusinessException URL 不属于当前存储时抛出 400；对象不存在时抛出 404；COS 调用失败时抛出 503
+   */
+  @Override
+  public byte[] downloadByUrl(String fileUrl) {
+    String prefix = publicUrlPrefix();
+    String objectKey = stripPrefix(fileUrl, prefix);
+    if (objectKey.isEmpty()) {
+      log.warn("下载 COS 对象失败：URL 不合法, prefix={}", prefix);
+      throw new BusinessException(400, "文件地址不合法");
+    }
+    try {
+      COSObject object = clientProvider.getClient().getObject(properties.bucket(), objectKey);
+      // 只关内容流，不依赖 COSObject 的关闭语义，避免不同 SDK 版本行为差异
+      try (InputStream in = object.getObjectContent()) {
+        byte[] bytes = in.readAllBytes();
+        log.info("下载 COS 对象成功, bucket={}, objectKey={}, size={}",
+            properties.bucket(), objectKey, bytes.length);
+        return bytes;
+      }
+    } catch (CosServiceException e) {
+      if ("NoSuchKey".equals(e.getErrorCode())) {
+        log.warn("下载 COS 对象失败：对象不存在, objectKey={}", objectKey);
+        throw new BusinessException(404, "原始文件已不存在，请重新上传");
+      }
+      log.error("下载 COS 对象失败, bucket={}, objectKey={}, errorCode={}",
+          properties.bucket(), objectKey, e.getErrorCode(), e);
+      throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
+    } catch (CosClientException e) {
+      log.error("下载 COS 对象失败（客户端异常）, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
+      throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
+    } catch (IOException e) {
+      log.error("读取 COS 对象流失败, bucket={}, objectKey={}", properties.bucket(), objectKey, e);
+      throw new BusinessException(503, "文件存储服务不可用，请稍后重试");
+    }
+  }
+
+  /**
    * 生成对象键：{@code {bizType}/{yyyyMM}/{uuid}.{ext}}。
    *
    * @param bizType  业务目录
@@ -185,7 +234,7 @@ public class CosFileStorageService implements FileStorageService {
    * 否则按 {@code https://{bucket}.cos.{region}.myqcloud.com/} 拼装。
    * </p>
    *
-   * @return 形如 {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/} 的前缀
+   * @return 形如 {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/}，固定以 {@code /} 结尾
    * @throws BusinessException 配置缺失时抛出 503
    */
   @Override
@@ -234,7 +283,7 @@ public class CosFileStorageService implements FileStorageService {
   /**
    * 去掉首尾空白，空串归一为 null。
    *
-   * @param value 原始字符串
+   * @param value 原始值
    * @return 去空白后的值，空白时返回 null
    */
   private String trimToNull(String value) {

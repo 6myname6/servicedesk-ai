@@ -23,11 +23,10 @@
         <jjwt.version>0.13.0</jjwt.version>
         <langchain4j.version>1.23.0</langchain4j.version>
         <springdoc.version>2.10.0</springdoc.version>
-        <poi.version>5.2.5</poi.version>
-        <pdfbox.version>3.0.3</pdfbox.version>
         <lombok.version>1.18.48</lombok.version>
         <!-- 腾讯云 COS Java SDK：附件与知识库文档的对象存储实现 -->
         <cos.version>5.6.283</cos.version>
+        <tika.version>4.2.0</tika.version>
     </properties>
 
     <dependencyManagement>
@@ -110,17 +109,6 @@
         </dependency>
 
         <dependency>
-            <groupId>org.apache.pdfbox</groupId>
-            <artifactId>pdfbox</artifactId>
-            <version>${pdfbox.version}</version>
-        </dependency>
-        <dependency>
-            <groupId>org.apache.poi</groupId>
-            <artifactId>poi-ooxml</artifactId>
-            <version>${poi.version}</version>
-        </dependency>
-
-        <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
             <version>${springdoc.version}</version>
@@ -147,6 +135,27 @@
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-jsqlparser</artifactId>
             <version>${mybatis-plus.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-core</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parser-pdf-module</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-parser-microsoft-module</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
+        <!-- GBK/Shift_JIS 等非 UTF-8 编码探测；不引这个，Markdown 仍只能靠 BOM 和 UTF-8 猜 -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-encoding-detector-mojibuster</artifactId>
+            <version>${tika.version}</version>
         </dependency>
     </dependencies>
 

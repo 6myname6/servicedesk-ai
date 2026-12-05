@@ -58,8 +58,24 @@ public interface FileStorageService {
    * 只有本前缀开头的地址才允许传给模型，避免把任意 URL 当成图片输入。
    * </p>
    *
-   * @return 形如 {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/}，固定以 {@code /} 结尾
+   * @return 形如
+   *         {@code https://servicedesk-ai-1510952277.cos.ap-guangzhou.myqcloud.com/}，固定以
+   *         {@code /} 结尾
    * @throws BusinessException 存储未配置时抛出 503，调用方需自行决定是否降级
    */
   String publicUrlPrefix();
+
+  /**
+   * 按公网 URL 下载对象字节，供知识库异步解析读取原始文档。
+   *
+   * <p>
+   * 对象键由 URL 反解，只接受本存储前缀的地址；方法不缓存、不重试，失败直接上抛，
+   * 由调用方决定落到 FAILED 还是重试。
+   * </p>
+   *
+   * @param fileUrl 上传时返回的公网 URL
+   * @return 文件字节（已全量读入内存）
+   * @throws BusinessException URL 不属于当前存储时抛出 400；对象不存在时抛出 404；存储未配置或调用失败时抛出 503
+   */
+  byte[] downloadByUrl(String fileUrl);
 }
