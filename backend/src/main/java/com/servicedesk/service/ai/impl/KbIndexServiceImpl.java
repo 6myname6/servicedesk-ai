@@ -1,15 +1,26 @@
 package com.servicedesk.service.ai.impl;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 import org.springframework.stereotype.Service;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.servicedesk.common.api.AiCallContext;
+import com.servicedesk.common.api.AiEmbeddingResult;
+import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
+import com.servicedesk.entity.kb.KbChunk;
 import com.servicedesk.mapper.KbArticleMapper;
+import com.servicedesk.pg.mapper.KbChunkMapper;
+import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.KbIndexService;
+import com.servicedesk.service.support.KbChunker;
+import com.servicedesk.service.support.KbChunker.Draft;
 import com.servicedesk.service.support.KbDocumentTextExtractor;
 import com.servicedesk.storage.FileStorageService;
 
@@ -36,6 +47,10 @@ public class KbIndexServiceImpl implements KbIndexService {
 
     /** error_message 列宽 1024，截断留余量，避免多字节字符写入报错。 */
     private static final int ERROR_MESSAGE_MAX_LENGTH = 512;
+    private final AiProperties aiProperties;
+    private final AiGateway aiGateway;
+    private final KbChunkMapper kbChunkMapper;
+    private final KbChunker kbChunker;
 
     /** 文章 Mapper，只操作 MySQL 的 kb_article。 */
     private final KbArticleMapper kbArticleMapper;
@@ -61,26 +76,161 @@ public class KbIndexServiceImpl implements KbIndexService {
         try {
             parseAndMarkIndexing(articleId);
         } catch (BusinessException e) {
-            markFailed(articleId, e.getMessage());
+            markFailed(articleId, KbArticleStatus.PARSING, e.getMessage());
+            return;
         } catch (RuntimeException e) {
             // NPE 等异常的 getMessage() 可能为 null，直接落库会让 FAILED 没有可读原因
             log.error("知识库文档解析异常，articleId={}", articleId, e);
-            markFailed(articleId, "文档解析异常，请稍后重建索引");
+            markFailed(articleId, KbArticleStatus.PARSING, "文档解析异常，请稍后重建索引");
+            return;
         }
+        // 解析已把状态推到 INDEXING，同线程接着跑索引：一次上传一个任务，不二次投递就不会丢任务
+        index(articleId);
     }
 
     /**
      * 重建入口：对已有正文做分块与向量写入，成功后置 READY。
      *
      * <p>
-     * 重建复用库里已有的正文，不重新下载解析原文件；S4 接入前保留空实现。
+     * 重建复用库里已有的正文，不重新下载解析原文件。与解析入口一样不向线程池抛异常，
+     * 失败按 {@code INDEXING} 条件回写 FAILED，不会覆盖解析阶段的失败原因。
      * </p>
      *
      * @param id 文章 ID
      */
     @Override
     public void index(Long id) {
-        throw new UnsupportedOperationException("S4 未接入：分块与向量写入尚未实现");
+        try {
+            indexChunks(id);
+        } catch (BusinessException e) {
+            markFailed(id, KbArticleStatus.INDEXING, e.getMessage());
+        } catch (RuntimeException e) {
+            log.error("知识库索引构建异常，articleId={}", id, e);
+            markFailed(id, KbArticleStatus.INDEXING, "索引构建异常，请稍后重建");
+        }
+    }
+
+    /**
+     * 分块、向量化并落库。
+     *
+     * <p>
+     * 顺序不能换：Embedding 是最慢且最容易失败的一步，放在删旧块之前，
+     * 失败时旧块仍在，检索侧最多命中旧内容，不会出现「文章 READY 但零分块」。
+     * </p>
+     *
+     * @param articleId 文章 ID
+     */
+    private void indexChunks(Long articleId) {
+        KbArticle article = kbArticleMapper.selectById(articleId);
+        if (article == null) {
+            log.warn("索引任务跳过：文章已删除，articleId={}", articleId);
+            return;
+        }
+        if (!KbArticleStatus.INDEXING.name().equals(article.getStatus())) {
+            log.info("索引任务跳过：状态已变化，articleId={}，status={}", articleId, article.getStatus());
+            return;
+        }
+        String content = article.getContent();
+        if (content == null || content.isBlank()) {
+            throw new BusinessException(400, "正文为空，请补充内容后重建索引");
+        }
+        List<Draft> drafts = kbChunker.split(article.getTitle(), content);
+        if (drafts.isEmpty()) {
+            throw new BusinessException(400, "正文没有可索引内容，请补充内容后重建索引");
+        }
+        List<KbChunk> chunks = toChunks(articleId, drafts);
+        kbChunkMapper.deleteByArticleId(articleId);
+        for (List<KbChunk> batch : partition(chunks, aiProperties.embedding().batchSize())) {
+            kbChunkMapper.insertBatch(batch);
+        }
+        int affected = kbArticleMapper.update(null, new LambdaUpdateWrapper<KbArticle>()
+                .eq(KbArticle::getId, articleId)
+                .eq(KbArticle::getStatus, KbArticleStatus.INDEXING.name())
+                .set(KbArticle::getStatus, KbArticleStatus.READY.name())
+                .set(KbArticle::getChunkCount, chunks.size())
+                .set(KbArticle::getErrorMessage, null));
+        if (affected == 0) {
+            kbChunkMapper.deleteByArticleId(articleId);
+            log.warn("索引结果被丢弃：状态已变化，articleId={}", articleId);
+            return;
+        }
+
+        log.info("知识库索引完成，articleId={}，chunks={}", articleId, chunks.size());
+    }
+
+    /**
+     * 分批向量化并转成待入库的分块。
+     *
+     * <p>
+     * 所有批次复用同一个 {@link AiCallContext}：一次重建在 {@code llm_call} 里是同一 traceId，
+     * 排障时能把多批调用串起来。
+     * </p>
+     *
+     * @param articleId 文章 ID
+     * @param drafts    分块草稿
+     * @return 带向量的分块
+     */
+    private List<KbChunk> toChunks(Long articleId, List<Draft> drafts) {
+        AiCallContext context = AiCallContext.of(AiScene.EMBEDDING, null);
+        int batchSize = aiProperties.embedding().batchSize();
+        List<KbChunk> chunks = new ArrayList<>(drafts.size());
+        for (List<Draft> batch : partition(drafts, batchSize)) {
+            AiEmbeddingResult result = aiGateway.embed(context, batch.stream().map(Draft::content).toList());
+            if (result.vectors().size() != batch.size()) {
+                throw new BusinessException(503, "向量服务返回数量异常，请稍后重建索引");
+            }
+            for (int i = 0; i < batch.size(); i++) {
+                KbChunker.Draft draft = batch.get(i);
+                KbChunk chunk = new KbChunk();
+                chunk.setArticleId(articleId);
+                chunk.setChunkNo(draft.chunkNo());
+                chunk.setHeading(draft.heading());
+                chunk.setContent(draft.content());
+                chunk.setTokenCount(draft.tokenCount());
+                chunk.setEmbedding(toVectorLiteral(result.vectors().get(i)));
+                chunk.setIsActive(1);
+                chunks.add(chunk);
+            }
+        }
+        return chunks;
+    }
+
+    /**
+     * 按固定大小切批，最后一批允许不足。
+     *
+     * @param source 原列表
+     * @param size   批大小
+     * @param <T>    元素类型
+     * @return 分批结果；source 为空时返回空列表
+     */
+    private static <T> List<List<T>> partition(List<T> source, int size) {
+        List<List<T>> batches = new ArrayList<>();
+        for (int i = 0; i < source.size(); i += size) {
+            batches.add(source.subList(i, Math.min(i + size, source.size())));
+        }
+        return batches;
+    }
+
+    /**
+     * 把 float 向量转成 pgvector 文本字面量。
+     *
+     * <p>
+     * 不做定点格式化：pgvector 的 {@code vector_in} 用 {@code strtod} 解析，
+     * 直接输出 {@code Float#toString} 的 {@code 1.0E-4} 也能识别，省掉一次 BigDecimal 开销。
+     * </p>
+     *
+     * @param vector 1024 维向量
+     * @return 形如 {@code [0.1,0.2]} 的字面量
+     */
+    private String toVectorLiteral(float[] vector) {
+        StringBuilder builder = new StringBuilder(vector.length * 12).append('[');
+        for (int i = 0; i < vector.length; i++) {
+            if (i > 0) {
+                builder.append(',');
+            }
+            builder.append(vector[i]);
+        }
+        return builder.append(']').toString();
     }
 
     /**
@@ -93,13 +243,14 @@ public class KbIndexServiceImpl implements KbIndexService {
      * @param articleId 文章 ID
      * @param reason    面向用户的中文原因，超长会被截断
      */
-    private void markFailed(Long articleId, String reason) {
+    private void markFailed(Long articleId, KbArticleStatus expectedStatus, String reason) {
         int affected = kbArticleMapper.update(null, new LambdaUpdateWrapper<KbArticle>()
                 .eq(KbArticle::getId, articleId)
-                .eq(KbArticle::getStatus, KbArticleStatus.PARSING.name())
+                .eq(KbArticle::getStatus, expectedStatus.name())
                 .set(KbArticle::getStatus, KbArticleStatus.FAILED.name())
                 .set(KbArticle::getErrorMessage, truncate(reason)));
-        log.warn("知识文档解析失败，articleId={}，reason={}，affected={}", articleId, reason, affected);
+        log.warn("知识文档解析失败，articleId={}，expected={},reason={}，affected={}", articleId, expectedStatus, reason,
+                affected);
     }
 
     /**

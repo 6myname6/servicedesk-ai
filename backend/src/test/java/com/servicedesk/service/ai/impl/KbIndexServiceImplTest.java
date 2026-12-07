@@ -1,13 +1,17 @@
 package com.servicedesk.service.ai.impl;
 
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.servicedesk.common.exception.BusinessException;
-import com.servicedesk.entity.enums.KbArticleStatus;
-import com.servicedesk.entity.kb.KbArticle;
-import com.servicedesk.mapper.KbArticleMapper;
-import com.servicedesk.service.ai.KbIndexService;
-import com.servicedesk.service.support.KbDocumentTextExtractor;
-import com.servicedesk.storage.FileStorageService;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,27 +20,32 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoInteractions;
-import static org.mockito.Mockito.when;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.servicedesk.common.api.AiCallContext;
+import com.servicedesk.common.api.AiEmbeddingResult;
+import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.entity.enums.KbArticleStatus;
+import com.servicedesk.entity.kb.KbArticle;
+import com.servicedesk.mapper.KbArticleMapper;
+import com.servicedesk.pg.mapper.KbChunkMapper;
+import com.servicedesk.service.ai.AiGateway;
+import com.servicedesk.service.ai.KbIndexService;
+import com.servicedesk.service.support.KbDocumentTextExtractor;
+import com.servicedesk.storage.FileStorageService;
 
 /**
- * 知识库索引服务解析段的集成测试（K-02a）。
+ * 知识库索引服务的集成测试（K-02）。
  *
  * <p>
  * 属于业务层测试：启动完整上下文并走真实 MySQL，数据由用例自建并依赖 {@code @Transactional}
- * 回滚；对象存储与文档抽取器用 {@link MockitoBean} 替身，避免依赖真实 COS 与二进制夹具。
- * 每个用例前清空文章表，保证「有没有被更新」可以精确断言。
+ * 回滚；对象存储、文档抽取器、AI 网关与 PG 分块 Mapper 用 {@link MockitoBean} 替身，
+ * 避免用例依赖真实 COS、真实模型和真实向量库。PG 通路由 {@code KbChunkMapperTest} 单独守。
  * </p>
  *
  * <p>
- * 重点守住四件事：状态条件更新（过期任务放弃）、正文与状态同一条语句写入、
- * 失败原因写入 {@code error_message}、以及异步任务绝不向调用线程抛异常。
+ * 重点守住五件事：状态条件更新（过期任务放弃）、正文与状态同一条语句写入、
+ * 失败原因写入 {@code error_message}、异步任务绝不向调用线程抛异常、
+ * 以及「解析 → 索引」串联后向量失败要落在 FAILED 而不是卡在 INDEXING。
  * </p>
  */
 @SpringBootTest
@@ -45,6 +54,9 @@ class KbIndexServiceImplTest {
 
     /** 上传文档的 COS 地址，扩展名决定走哪种抽取器。 */
     private static final String FILE_URL = "https://cos.example.com/kb/202612/abc.pdf";
+
+    /** 与 {@code kb_chunk.embedding vector(1024)} 一致，替身向量不能换维度。 */
+    private static final int DIMENSIONS = 1024;
 
     /** 被测服务。 */
     @Autowired
@@ -62,6 +74,14 @@ class KbIndexServiceImplTest {
     @MockitoBean
     private KbDocumentTextExtractor textExtractor;
 
+    /** AI 网关替身，向量成功/失败都在用例里显式给出。 */
+    @MockitoBean
+    private AiGateway aiGateway;
+
+    /** PG 分块 Mapper 替身，避免业务单测依赖真实 PostgreSQL。 */
+    @MockitoBean
+    private KbChunkMapper kbChunkMapper;
+
     /**
      * 每个用例前清空文章表，避免开发库种子数据影响断言。
      */
@@ -71,21 +91,25 @@ class KbIndexServiceImplTest {
     }
 
     /**
-     * 正常解析：正文入库、状态推进到 INDEXING、失败原因清空。
+     * 上传文档全链路：解析写正文进 INDEXING，紧接着索引落块并回写 READY。
      */
     @Test
-    @DisplayName("解析：正文与状态同时写入，状态为 INDEXING")
-    void shouldWriteContentAndMoveToIndexing() {
-        KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
+    @DisplayName("解析：正文入库后串联索引，最终 READY 且回写分块数")
+    void shouldWriteContentThenIndexToReady() {
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", FILE_URL);
         when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] { 1, 2, 3 });
         when(textExtractor.extract(eq("pdf"), any(byte[].class))).thenReturn("空压机维护步骤");
+        stubEmbeddingSuccess(1);
 
         kbIndexService.parseAndIndex(article.getId());
 
         KbArticle saved = kbArticleMapper.selectById(article.getId());
-        assertThat(saved.getStatus()).isEqualTo("INDEXING");
+        assertThat(saved.getStatus()).isEqualTo("READY");
         assertThat(saved.getContent()).isEqualTo("空压机维护步骤");
+        assertThat(saved.getChunkCount()).isEqualTo(1);
         assertThat(saved.getErrorMessage()).isNull();
+        verify(kbChunkMapper).deleteByArticleId(article.getId());
+        verify(kbChunkMapper).insertBatch(anyList());
     }
 
     /**
@@ -94,11 +118,12 @@ class KbIndexServiceImplTest {
     @Test
     @DisplayName("解析：状态不是 PARSING 时静默跳过")
     void shouldSkipWhenStatusIsNotParsing() {
-        KbArticle article = insertArticle(KbArticleStatus.READY, FILE_URL);
+        KbArticle article = insertArticle(KbArticleStatus.READY, "既有正文", FILE_URL);
 
         kbIndexService.parseAndIndex(article.getId());
 
         verifyNoInteractions(fileStorageService);
+        verifyNoInteractions(aiGateway);
         assertThat(kbArticleMapper.selectById(article.getId()).getStatus()).isEqualTo("READY");
     }
 
@@ -118,7 +143,7 @@ class KbIndexServiceImplTest {
     @Test
     @DisplayName("解析：原始文件缺失落 FAILED 并保留原因")
     void shouldMarkFailedWhenFileMissing() {
-        KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", FILE_URL);
         when(fileStorageService.downloadByUrl(FILE_URL))
                 .thenThrow(new BusinessException(404, "原始文件已不存在，请重新上传"));
 
@@ -136,7 +161,7 @@ class KbIndexServiceImplTest {
     @Test
     @DisplayName("解析：正文为空落 FAILED 并提示扫描件")
     void shouldMarkFailedWhenTextBlank() {
-        KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", FILE_URL);
         when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] { 1 });
         when(textExtractor.extract(eq("pdf"), any(byte[].class))).thenReturn("   ");
 
@@ -153,7 +178,7 @@ class KbIndexServiceImplTest {
     @Test
     @DisplayName("解析：缺少 fileUrl 落 FAILED")
     void shouldMarkFailedWhenFileUrlMissing() {
-        KbArticle article = insertArticle(KbArticleStatus.PARSING, null);
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", null);
 
         kbIndexService.parseAndIndex(article.getId());
 
@@ -169,7 +194,7 @@ class KbIndexServiceImplTest {
     @Test
     @DisplayName("解析：未知异常不外抛，落 FAILED 并用固定话术")
     void shouldSwallowUnexpectedException() {
-        KbArticle article = insertArticle(KbArticleStatus.PARSING, FILE_URL);
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", FILE_URL);
         when(fileStorageService.downloadByUrl(FILE_URL)).thenThrow(new IllegalStateException());
 
         assertThatCode(() -> kbIndexService.parseAndIndex(article.getId())).doesNotThrowAnyException();
@@ -181,16 +206,111 @@ class KbIndexServiceImplTest {
     }
 
     /**
-     * 造一条上传文档记录，正文为空串，与上传接口落库口径一致。
+     * 解析成功但向量服务 503：链路整体落 FAILED，不会停在 INDEXING 等补偿扫描。
+     */
+    @Test
+    @DisplayName("解析：向量服务不可用落 FAILED，不停在 INDEXING")
+    void shouldMarkFailedWhenEmbeddingUnavailableAfterParse() {
+        KbArticle article = insertArticle(KbArticleStatus.PARSING, "", FILE_URL);
+        when(fileStorageService.downloadByUrl(FILE_URL)).thenReturn(new byte[] { 1 });
+        when(textExtractor.extract(eq("pdf"), any(byte[].class))).thenReturn("空压机维护步骤");
+        when(aiGateway.embed(any(AiCallContext.class), anyList()))
+                .thenThrow(new BusinessException(503, "AI 服务暂时不可用，请稍后重试"));
+
+        kbIndexService.parseAndIndex(article.getId());
+
+        KbArticle saved = kbArticleMapper.selectById(article.getId());
+        assertThat(saved.getStatus()).isEqualTo("FAILED");
+        assertThat(saved.getErrorMessage()).isEqualTo("AI 服务暂时不可用，请稍后重试");
+        verify(kbChunkMapper, never()).insertBatch(anyList());
+    }
+
+    /**
+     * 重建正常路径：分块、向量、先删后写、回写 READY 与分块数。
+     */
+    @Test
+    @DisplayName("重建：分块落库并回写 READY 与分块数")
+    void shouldIndexChunksAndMarkReady() {
+        KbArticle article = insertArticle(KbArticleStatus.INDEXING, "空压机维护步骤", null);
+        stubEmbeddingSuccess(1);
+
+        kbIndexService.index(article.getId());
+
+        KbArticle saved = kbArticleMapper.selectById(article.getId());
+        assertThat(saved.getStatus()).isEqualTo("READY");
+        assertThat(saved.getChunkCount()).isEqualTo(1);
+        verify(kbChunkMapper).deleteByArticleId(article.getId());
+        verify(kbChunkMapper).insertBatch(anyList());
+    }
+
+    /**
+     * 正文为空时无法建索引：落 FAILED，不调用模型、不写分块。
+     */
+    @Test
+    @DisplayName("重建：正文为空落 FAILED，不调用向量服务")
+    void shouldMarkFailedWhenContentBlankOnRebuild() {
+        KbArticle article = insertArticle(KbArticleStatus.INDEXING, "   ", null);
+
+        kbIndexService.index(article.getId());
+
+        KbArticle saved = kbArticleMapper.selectById(article.getId());
+        assertThat(saved.getStatus()).isEqualTo("FAILED");
+        assertThat(saved.getErrorMessage()).contains("正文为空");
+        verifyNoInteractions(aiGateway);
+        verify(kbChunkMapper, never()).insertBatch(anyList());
+    }
+
+    /**
+     * 状态不是 INDEXING 时直接跳过，防止补偿任务重投把 READY 打回流程。
+     */
+    @Test
+    @DisplayName("重建：状态不是 INDEXING 时静默跳过")
+    void shouldSkipRebuildWhenStatusIsNotIndexing() {
+        KbArticle article = insertArticle(KbArticleStatus.PENDING, "草稿正文", null);
+
+        kbIndexService.index(article.getId());
+
+        assertThat(kbArticleMapper.selectById(article.getId()).getStatus()).isEqualTo("PENDING");
+        verifyNoInteractions(aiGateway);
+        verifyNoInteractions(kbChunkMapper);
+    }
+
+    /**
+     * 让向量替身返回指定条数的 1024 维结果。
+     *
+     * @param count 期望返回的向量条数，必须与待嵌入文本条数一致
+     */
+    private void stubEmbeddingSuccess(int count) {
+        List<float[]> vectors = java.util.stream.IntStream.range(0, count)
+                .mapToObj(i -> vector())
+                .toList();
+        when(aiGateway.embed(any(AiCallContext.class), anyList()))
+                .thenReturn(new AiEmbeddingResult(vectors, "text-embedding-v4", 10, 5L, "trace-test"));
+    }
+
+    /**
+     * 生成一条 1024 维向量，数值无业务含义。
+     *
+     * @return 定长向量
+     */
+    private float[] vector() {
+        float[] vector = new float[DIMENSIONS];
+        java.util.Arrays.fill(vector, 0.01F);
+        return vector;
+    }
+
+    /**
+     * 造一条文章记录。
      *
      * @param status  初始状态
-     * @param fileUrl 原始文件地址，可为 null
+     * @param content 正文，上传文档在解析前为空串
+     * @param fileUrl 原始文件地址，手工文章为 null
      * @return 已落库的文章
      */
-    private KbArticle insertArticle(KbArticleStatus status, String fileUrl) {
+    private KbArticle insertArticle(KbArticleStatus status, String content, String fileUrl) {
         KbArticle article = new KbArticle();
         article.setTitle("空压机手册");
-        article.setContent("");
+        article.setContent(content);
         article.setFileUrl(fileUrl);
         article.setStatus(status.name());
         article.setChunkCount(0);

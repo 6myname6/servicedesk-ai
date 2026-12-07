@@ -15,6 +15,7 @@ import com.servicedesk.entity.enums.FileBizType;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
+import com.servicedesk.pg.mapper.KbChunkMapper;
 import com.servicedesk.service.KbArticleService;
 import com.servicedesk.service.ai.KbIndexService;
 import com.servicedesk.storage.FileStorageService;
@@ -61,6 +62,9 @@ public class KbArticleServiceImpl implements KbArticleService {
     private final FileStorageService fileStorageService;
     private final ThreadPoolExecutor kbIndexExecutor;
     private final KbIndexService kbIndexService;
+
+    /** PG 分块 Mapper：删除文章时同步清理向量，避免残留块被检索命中。 */
+    private final KbChunkMapper kbChunkMapper;
 
     /**
      * 分页查询文章列表。
@@ -196,8 +200,9 @@ public class KbArticleServiceImpl implements KbArticleService {
      * 删除文章。
      *
      * <p>
-     * 只删除 MySQL 的 kb_article；分块与向量位于 PostgreSQL，待 K-02 接入后在同一
-     * 业务动作里清理，本期不引入第二个数据源。
+     * 三步顺序固定：先清 PostgreSQL 分块（跨库无事务，失败直接上抛让用户重试，
+     * 否则残留块会被检索命中），再尽力删除 COS 原文件（失败只记日志，开发文档 7.17
+     * 要求不阻断文章删除），最后删 MySQL 行。
      * </p>
      *
      * @param id 文章 ID
@@ -207,6 +212,14 @@ public class KbArticleServiceImpl implements KbArticleService {
     @Transactional
     public void delete(Long id) {
         KbArticle article = requireArticle(id);
+        kbChunkMapper.deleteByArticleId(id);
+        if (article.getFileUrl() != null && !article.getFileUrl().isBlank()) {
+            try {
+                fileStorageService.deleteByUrl(article.getFileUrl());
+            } catch (RuntimeException e) {
+                log.warn("删除知识文档原文件失败，需人工清理，fileUrl={}", article.getFileUrl(), e);
+            }
+        }
         kbArticleMapper.deleteById(id);
         log.info("删除知识文章成功, articleId={}, title={}, operatorId={}",
                 id, article.getTitle(), UserContext.getUserId());
