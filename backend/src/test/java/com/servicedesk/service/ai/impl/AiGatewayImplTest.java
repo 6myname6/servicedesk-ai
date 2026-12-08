@@ -305,6 +305,7 @@ class AiGatewayImplTest {
                 new AiProperties.Vision("qwen-vl-plus", 0.2, Duration.ofSeconds(30)),
                 new AiProperties.Embedding(baseUrl, apiKey, "text-embedding-v4", 1024,
                         Duration.ofSeconds(30), 0, 10, false),
+                new AiProperties.Rag(20, 0.65),
                 new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(10), Duration.ofSeconds(30)),
                 new AiProperties.Classify(0.65));
     }

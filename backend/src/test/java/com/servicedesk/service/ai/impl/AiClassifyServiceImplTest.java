@@ -18,6 +18,7 @@ import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.dto.request.ai.TicketClassifyRequest;
 import com.servicedesk.entity.Device;
+import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.mapper.DeviceMapper;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.vo.ClassificationResultVO;
@@ -72,7 +73,7 @@ class AiClassifyServiceImplTest {
   private DeviceMapper deviceMapper;
 
   /** 提示词装载器替身。 */
-  private ClassifyPromptLoader promptLoader;
+  private PromptLoader promptLoader;
 
   /** 缓存替身。 */
   private ClassifyCache classifyCache;
@@ -90,7 +91,7 @@ class AiClassifyServiceImplTest {
   void setUp() {
     aiGateway = mock(AiGateway.class);
     deviceMapper = mock(DeviceMapper.class);
-    promptLoader = mock(ClassifyPromptLoader.class);
+    promptLoader = mock(PromptLoader.class);
     classifyCache = mock(ClassifyCache.class);
     llmCallRecorder = mock(LlmCallRecorder.class);
 
@@ -100,13 +101,14 @@ class AiClassifyServiceImplTest {
         new AiProperties.Vision("qwen-vl-plus", 0.2, Duration.ofSeconds(30)),
         new AiProperties.Embedding("http://localhost:1", "key", "text-embedding-v4", 1024,
             Duration.ofSeconds(30), 0, 10, false),
+        new AiProperties.Rag(20, 0.65),
         new AiProperties.Timeout(Duration.ofSeconds(8), Duration.ofSeconds(10), Duration.ofSeconds(30)),
         new AiProperties.Classify(0.65));
 
     service = new AiClassifyServiceImpl(aiGateway, properties, deviceMapper, promptLoader,
         new ClassifyResultParser(new ObjectMapper()), classifyCache, llmCallRecorder);
 
-    when(promptLoader.load()).thenReturn(SYSTEM_PROMPT);
+    when(promptLoader.loadSection(AiScene.CLASSIFY, PromptLoader.Section.SYSTEM)).thenReturn(SYSTEM_PROMPT);
     when(classifyCache.buildKey(anyString(), anyString(), nullable(String.class), anyList()))
         .thenReturn(CACHE_KEY);
     when(classifyCache.find(CACHE_KEY)).thenReturn(Optional.empty());

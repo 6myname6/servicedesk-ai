@@ -8,6 +8,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
 import com.servicedesk.entity.kb.KbChunk;
+import com.servicedesk.entity.kb.KbChunkHit;
 
 /**
  * 知识分块 Mapper，绑定 PostgreSQL 会话（{@code pgSqlSessionFactory}）。
@@ -81,4 +82,54 @@ public interface KbChunkMapper {
      */
     @Select("SELECT COUNT(*) FROM kb_chunk WHERE article_id = #{articleId}")
     int countByArticleId(@Param("articleId") Long articleId);
+
+    /**
+     * 向量召回：按余弦距离取最近的若干块，并过滤低于阈值的噪声。
+     *
+     * <p>
+     * {@code ORDER BY embedding <=> CAST(... AS vector) LIMIT n} 是 pgvector 能走 HNSW 索引的
+     * 唯一形态；把距离包进函数或子查询都会退化成全表扫描。相似度 = 1 - 余弦距离。
+     * </p>
+     *
+     * @param vector    查询向量字面量，1024 维
+     * @param threshold 相似度下限，低于该值不参与排序
+     * @param limit     召回条数
+     * @return 命中的分块，按相似度倒序
+     */
+    @Select("""
+            SELECT id, article_id, chunk_no, heading, content, created_at,
+                   1 - (embedding <=> CAST(#{vector} AS vector)) AS score
+            FROM kb_chunk
+            WHERE is_active = 1
+              AND embedding IS NOT NULL
+              AND 1 - (embedding <=> CAST(#{vector} AS vector)) >= #{threshold}
+            ORDER BY embedding <=> CAST(#{vector} AS vector)
+            LIMIT #{limit}
+            """)
+    List<KbChunkHit> searchByVector(@Param("vector") String vector, @Param("threshold") double threshold,
+            @Param("limit") int limit);
+
+    /**
+     * 关键词召回：pg_trgm 相似度排序，走 GIN 索引。
+     *
+     * <p>
+     * {@code content % #{keyword}} 是否命中由 {@code pg_trgm.similarity_threshold} 决定，
+     * 排序用的 {@code similarity} 同时作为对外分数。中文按字符三元组切分，
+     * 长度不足 3 字的查询召回很弱，这是不装分词扩展的已知代价。
+     * </p>
+     *
+     * @param keyword 查询词，调用方保证非空
+     * @param limit   召回条数
+     * @return 命中的分块，按相似度倒序
+     */
+    @Select("""
+            SELECT id, article_id, chunk_no, heading, content, created_at,
+                   similarity(content, #{keyword}) AS score
+            FROM kb_chunk
+            WHERE is_active = 1
+              AND content % #{keyword}
+            ORDER BY score DESC
+            LIMIT #{limit}
+            """)
+    List<KbChunkHit> searchByKeyword(@Param("keyword") String keyword, @Param("limit") int limit);
 }

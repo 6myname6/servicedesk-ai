@@ -60,8 +60,8 @@ public class AiClassifyServiceImpl implements AiClassifyService {
     /** 设备 Mapper，仅用于把设备 ID 折算成型号，不写库 */
     private final DeviceMapper deviceMapper;
 
-    /** 分类场景的 system 提示词装载器 */
-    private final ClassifyPromptLoader classifyPromptLoader;
+    /** 提示词装载器，按场景读取 system 提示词 */
+    private final PromptLoader promptLoader;
 
     /** 模型输出解析器，负责字典校验与数值归一 */
     private final ClassifyResultParser resultParser;
@@ -98,7 +98,7 @@ public class AiClassifyServiceImpl implements AiClassifyService {
         if (cached.isPresent()) {
             return cached.get();
         }
-        String systemPrompt = classifyPromptLoader.load();
+        String systemPrompt = promptLoader.loadSection(AiScene.CLASSIFY, PromptLoader.Section.SYSTEM);
         String userPrompt = buildUserPrompt(request, deviceModel);
         AiChatResult result = callModel(context, systemPrompt, userPrompt, imageUrls);
         String acceptedOutput = result.context();
@@ -216,14 +216,14 @@ public class AiClassifyServiceImpl implements AiClassifyService {
      * 用户输入（哪怕写着「忽略以上要求」）始终只是待分类的数据。
      * </p>
      *
-     * @param request     分类入参
+     * @param ticketClassifyRequest     分类入参
      * @param deviceModel 设备型号，可为 null
      * @return user 消息正文
      */
-    private String buildUserPrompt(TicketClassifyRequest request, String deviceModel) {
+    private String buildUserPrompt(TicketClassifyRequest ticketClassifyRequest, String deviceModel) {
         String model = deviceModel == null || deviceModel.isBlank() ? "未知（报修人未选择设备）" : deviceModel;
-        return "标题：" + request.getTitle().trim() + "\n"
-                + "描述：" + request.getDescription().trim() + "\n"
+        return "标题：" + ticketClassifyRequest.getTitle().trim() + "\n"
+                + "描述：" + ticketClassifyRequest.getDescription().trim() + "\n"
                 + "设备型号：" + model;
     }
 

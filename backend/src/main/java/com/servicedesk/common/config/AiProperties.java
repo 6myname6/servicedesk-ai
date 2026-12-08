@@ -29,17 +29,19 @@ public record AiProperties(
     Chat chat,
     Vision vision,
     Embedding embedding,
+    Rag rag,
     Timeout timeout,
     Classify classify) {
 
   /**
    * 文本模型配置。
    *
-   * @param baseUrl     OpenAI 兼容端点，百炼为 {@code https://dashscope.aliyuncs.com/compatible-mode/v1}
+   * @param baseUrl     OpenAI 兼容端点，百炼为
+   *                    {@code https://dashscope.aliyuncs.com/compatible-mode/v1}
    * @param apiKey      API Key，生产环境用环境变量注入，禁止写进仓库
-   * @param model        模型名，默认 qwen-plus
-   * @param temperature  采样温度，分类场景取低值保证稳定
-   * @param timeout      模型级读超时，取各场景最大值（30s），场景级超时由调用层控制
+   * @param model       模型名，默认 qwen-plus
+   * @param temperature 采样温度，分类场景取低值保证稳定
+   * @param timeout     模型级读超时，取各场景最大值（30s），场景级超时由调用层控制
    * @param maxRetries  自动重试次数，默认 0，重试策略统一放在调用层，避免超时被放大
    * @param logRequests 是否打印请求体，默认 false，避免 prompt 与业务数据进日志
    */
@@ -66,13 +68,13 @@ public record AiProperties(
   /**
    * Embedding 模型配置。
    *
-   * @param baseUrl    OpenAI 兼容端点，通常与 {@link Chat} 相同
-   * @param apiKey     API Key
+   * @param baseUrl     OpenAI 兼容端点，通常与 {@link Chat} 相同
+   * @param apiKey      API Key
    * @param model       模型名，默认 text-embedding-v4
    * @param dimensions  向量维度，必须为 1024，与 {@code kb_chunk.embedding vector(1024)} 对齐
    * @param timeout     模型级读超时
-   * @param maxRetries 自动重试次数，默认 0
-   * @param batchSize  单次请求最多文本条数，百炼 text-embedding-v4 上限为 10
+   * @param maxRetries  自动重试次数，默认 0
+   * @param batchSize   单次请求最多文本条数，百炼 text-embedding-v4 上限为 10
    * @param logRequests 是否打印请求体，默认 false
    */
   public record Embedding(
@@ -87,10 +89,19 @@ public record AiProperties(
   }
 
   /**
+   * 知识检索配置，对应 {@code application.yml} 的 {@code ai.rag}。
+   *
+   * @param recallSize     单路召回条数，向量与关键词共用，默认 20
+   * @param scoreThreshold 向量余弦相似度下限，低于该值不参与排序，默认 0.65
+   */
+  public record Rag(int recallSize, double scoreThreshold) {
+  }
+
+  /**
    * 业务场景超时，单位由 yml 的 {@code 8s} 这类写法给出。
    *
-   * @param classify   分类 8s
-   * @param suggest    知识推荐 10s
+   * @param classify  分类 8s
+   * @param suggest   知识推荐 10s
    * @param agentStep Agent 单步 30s
    */
   public record Timeout(Duration classify, Duration suggest, Duration agentStep) {
