@@ -48,15 +48,14 @@ class PromptLoaderTest {
     }
 
     /**
-     * {@code # USER} 段的模板原样保留占位符，由调用方填充。
+     * 推荐场景的 user 段由代码拼装，文件里没有 USER 段，取该段按 503 处理。
      */
     @Test
-    @DisplayName("加载：SUGGEST 的 user 段保留占位符模板")
-    void shouldSplitSuggestUserSection() {
-        String prompt = promptLoader.loadSection(AiScene.SUGGEST, PromptLoader.Section.USER);
-
-        assertThat(prompt).contains("【工单信息】").contains("{title}").contains("{description}");
-        assertThat(prompt).doesNotContain("你是企业售后工单的知识助手");
+    @DisplayName("加载：SUGGEST 没有 USER 段，取 USER 段返回 503")
+    void shouldFailWith503WhenSuggestUserSectionRequested() {
+        assertThatThrownBy(() -> promptLoader.loadSection(AiScene.SUGGEST, PromptLoader.Section.USER))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("AI服务暂不可用，请稍后重试");
     }
 
     /**

@@ -13,7 +13,6 @@ import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.AiSuggestService;
-import com.servicedesk.service.ai.impl.PromptLoader.Section;
 import com.servicedesk.service.support.KbRetriever;
 import com.servicedesk.service.support.TicketAccessGuard;
 import com.servicedesk.service.support.TicketScopeResolver;
@@ -28,7 +27,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>
  * 属于业务实现层，负责编排而不是自己查库：权限交给 {@link TicketAccessGuard}，
- * 检索交给 {@link KbRetriever}，模型调用交给 {@link AiGateway}。
+ * 检索交给 {@link KbRetriever}，提示词交给 {@link SuggestPromptLoader}，
+ * 模型调用交给 {@link AiGateway}。
  * </p>
  *
  * <p>
@@ -73,8 +73,8 @@ public class AiSuggestServiceImpl implements AiSuggestService {
     /** AI 网关，负责超时、降级与 llm_call 计量 */
     private final AiGateway aiGateway;
 
-    /** 提示词装载器，按场景与段读取 system / user */
-    private final PromptLoader promptLoader;
+    /** 推荐场景提示词组装器，负责 system 与 user 两段 */
+    private final SuggestPromptLoader suggestPromptLoader;
 
     /**
      * 按工单内容生成带引用的知识建议。
@@ -106,9 +106,12 @@ public class AiSuggestServiceImpl implements AiSuggestService {
         }
 
         String answer = aiGateway.chat(AiCallContext.of(AiScene.SUGGEST, operator.id()),
-                promptLoader.loadSection(AiScene.SUGGEST, Section.SYSTEM),
-                promptLoader.loadSection(AiScene.SUGGEST, Section.USER)).context();
-        return AiSuggestVO.builder().answer(answer.strip()).citations(citations).noAnswer(false).build();
+                suggestPromptLoader.system(), suggestPromptLoader.user(ticket, citations)).context();
+        return AiSuggestVO.builder()
+                .answer(normalizeAnswer(answer, ticketId))
+                .citations(citations)
+                .noAnswer(false)
+                .build();
     }
 
     /**
@@ -118,8 +121,28 @@ public class AiSuggestServiceImpl implements AiSuggestService {
      * @return 检索问题
      */
     private String buildQuestion(Ticket ticket) {
-        return String.join("\n", ticket.getTitle() == null ? "" : ticket.getTitle(),
-                ticket.getDescription() == null ? "" : ticket.getDescription());
+        return String.join("\n", nullToEmpty(ticket.getTitle()), nullToEmpty(ticket.getDescription()));
+    }
+
+    /**
+     * 规整模型输出：去空白，空答案降级为兜底话术。
+     *
+     * <p>
+     * 接口契约要求 {@code answer} 非空；模型偶发返回空串时不能直接返回，
+     * 否则前端会渲染一个只有引用的空白卡片。
+     * </p>
+     *
+     * @param rawAnswer 模型原始输出，可为 null
+     * @param ticketId  工单 ID，仅用于日志
+     * @return 非空的建议正文
+     */
+    private String normalizeAnswer(String rawAnswer, Long ticketId) {
+        String answer = rawAnswer == null ? "" : rawAnswer.strip();
+        if (answer.isEmpty()) {
+            log.warn("知识推荐模型返回空答案，使用兜底话术，ticketId={}", ticketId);
+            return "已找到相关资料，请参考下方引用。";
+        }
+        return answer;
     }
 
     /**
@@ -142,5 +165,15 @@ public class AiSuggestServiceImpl implements AiSuggestService {
             throw new BusinessException(400, "topK 取值范围为 1-" + MAX_TOP_K);
         }
         return topK;
+    }
+
+    /**
+     * null 转空串，避免字符串拼接出现字面量 {@code null}。
+     *
+     * @param value 原值
+     * @return 原值或空串
+     */
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 }
