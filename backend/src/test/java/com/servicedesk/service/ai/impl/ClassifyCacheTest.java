@@ -74,10 +74,10 @@ class ClassifyCacheTest {
     String key = cache.buildKey("空压机异响", "金属摩擦声", "AC-2000", List.of());
     writtenKeys.add(key);
 
-    cache.put(key, "{\"category\":\"HARDWARE\"}");
+    cache.saveCachedOutput(key, "{\"category\":\"HARDWARE\"}");
 
     assertThat(key).startsWith(KEY_PREFIX);
-    assertThat(cache.find(key)).contains("{\"category\":\"HARDWARE\"}");
+    assertThat(cache.findCachedOutput(key)).contains("{\"category\":\"HARDWARE\"}");
     Long ttl = redis.getExpire(key);
     assertThat(ttl).isNotNull().isPositive().isLessThanOrEqualTo(TTL_SECONDS);
   }
@@ -118,6 +118,6 @@ class ClassifyCacheTest {
     String key = cache.buildKey("未缓存的标题", "未命中的描述", null, List.of());
     writtenKeys.add(key);
 
-    assertThat(cache.find(key)).isEmpty();
+    assertThat(cache.findCachedOutput(key)).isEmpty();
   }
 }

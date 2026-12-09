@@ -111,7 +111,7 @@ class AiClassifyServiceImplTest {
     when(promptLoader.loadSection(AiScene.CLASSIFY, PromptLoader.Section.SYSTEM)).thenReturn(SYSTEM_PROMPT);
     when(classifyCache.buildKey(anyString(), anyString(), nullable(String.class), anyList()))
         .thenReturn(CACHE_KEY);
-    when(classifyCache.find(CACHE_KEY)).thenReturn(Optional.empty());
+    when(classifyCache.findCachedOutput(CACHE_KEY)).thenReturn(Optional.empty());
     UserContext.set(new LoginUser(7L, "rep1", "报修人", "REPORTER", null));
   }
 
@@ -141,7 +141,7 @@ class AiClassifyServiceImplTest {
     assertThat(vo.needReview()).isFalse();
     verify(aiGateway).chat(any(), eq(SYSTEM_PROMPT), contains("标题：空压机运行异响"));
     verify(aiGateway, never()).chatWithImages(any(), anyString(), anyString(), anyList());
-    verify(classifyCache).put(CACHE_KEY, VALID_OUTPUT);
+    verify(classifyCache).saveCachedOutput(CACHE_KEY, VALID_OUTPUT);
   }
 
   /**
@@ -192,7 +192,7 @@ class AiClassifyServiceImplTest {
 
     assertThat(vo.category()).isEqualTo("HARDWARE");
     verify(aiGateway, times(2)).chat(any(), anyString(), anyString());
-    verify(classifyCache).put(CACHE_KEY, VALID_OUTPUT);
+    verify(classifyCache).saveCachedOutput(CACHE_KEY, VALID_OUTPUT);
   }
 
   /**
@@ -213,7 +213,7 @@ class AiClassifyServiceImplTest {
     assertThat(vo.confidence()).isZero();
     assertThat(vo.needReview()).isTrue();
     assertThat(vo.reason()).contains("人工确认");
-    verify(classifyCache, never()).put(anyString(), anyString());
+    verify(classifyCache, never()).saveCachedOutput(anyString(), anyString());
   }
 
   /**
@@ -228,7 +228,7 @@ class AiClassifyServiceImplTest {
     assertThatThrownBy(() -> service.classify(request(null, null)))
         .isInstanceOf(BusinessException.class)
         .satisfies(e -> assertThat(((BusinessException) e).getCode()).isEqualTo(503));
-    verify(classifyCache, never()).put(anyString(), anyString());
+    verify(classifyCache, never()).saveCachedOutput(anyString(), anyString());
   }
 
   /**
@@ -272,7 +272,7 @@ class AiClassifyServiceImplTest {
   @Test
   @DisplayName("分类：缓存命中不调用模型")
   void shouldReuseCachedOutput() {
-    when(classifyCache.find(CACHE_KEY)).thenReturn(Optional.of(VALID_OUTPUT));
+    when(classifyCache.findCachedOutput(CACHE_KEY)).thenReturn(Optional.of(VALID_OUTPUT));
 
     ClassificationResultVO vo = service.classify(request(null, null));
 
@@ -287,7 +287,7 @@ class AiClassifyServiceImplTest {
   @Test
   @DisplayName("分类：缓存内容损坏时回源模型")
   void shouldIgnoreBrokenCache() {
-    when(classifyCache.find(CACHE_KEY)).thenReturn(Optional.of("缓存里的脏数据"));
+    when(classifyCache.findCachedOutput(CACHE_KEY)).thenReturn(Optional.of("缓存里的脏数据"));
     when(aiGateway.chat(any(), anyString(), anyString()))
         .thenReturn(resultOf(VALID_OUTPUT));
 

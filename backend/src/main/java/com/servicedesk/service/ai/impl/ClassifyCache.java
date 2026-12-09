@@ -79,7 +79,7 @@ public class ClassifyCache {
      * @param key 缓存 key
      * @return 命中的原始输出；未命中或 Redis 不可用时为空
      */
-    public Optional<String> find(String key) {
+    public Optional<String> findCachedOutput(String key) {
         try {
             return Optional.ofNullable(stringRedisTemplate.opsForValue().get(key));
         } catch (Exception e) {
@@ -95,7 +95,7 @@ public class ClassifyCache {
      * @param key       缓存 key
      * @param rawOutput 模型原始输出文本，调用方保证已可解析
      */
-    public void put(String key, String rawOutput) {
+    public void saveCachedOutput(String key, String rawOutput) {
         try {
             stringRedisTemplate.opsForValue().set(key, rawOutput, TTL);
         } catch (Exception e) {

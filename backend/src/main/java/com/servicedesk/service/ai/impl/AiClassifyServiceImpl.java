@@ -116,7 +116,7 @@ public class AiClassifyServiceImpl implements AiClassifyService {
         }
         ClassificationResultVO vo = toResult(parsed.get(), deviceModel);
         // 只缓存可解析的输出，脏数据不入缓存，避免 24 小时内反复命中坏结果
-        classifyCache.put(cacheKey, acceptedOutput);
+        classifyCache.saveCachedOutput(cacheKey, acceptedOutput);
         log.info("建单分类完成，traceId={},category={},urgency={},confidence={},needReview={}", context.traceId(),
                 vo.category(), vo.urgency(), vo.confidence(), vo.needReview());
         return vo;
@@ -238,7 +238,7 @@ public class AiClassifyServiceImpl implements AiClassifyService {
      */
     private Optional<ClassificationResultVO> readCache(AiCallContext context, String cacheKey, String deviceModel,
             List<String> imageUrls) {
-        Optional<String> cachedOutput = classifyCache.find(cacheKey);
+        Optional<String> cachedOutput = classifyCache.findCachedOutput(cacheKey);
         if (cachedOutput.isEmpty()) {
             return Optional.empty();
         }
