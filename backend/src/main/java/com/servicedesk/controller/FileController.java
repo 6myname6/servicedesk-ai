@@ -41,7 +41,7 @@ public class FileController {
    * 上传文件，写入 COS 并返回可访问 URL。
    *
    * @param file    文件，multipart 字段名 {@code file}
-   * @param bizType 业务类型 {@code TICKET}（默认）/ {@code KB}
+   * @param bizType 业务类型 {@code TICKET}（默认）/ {@code MESSAGE} / {@code KB}
    * @return 附件信息，见接口文档附录 A.11
    */
   @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

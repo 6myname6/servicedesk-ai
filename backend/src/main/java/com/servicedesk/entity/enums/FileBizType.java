@@ -6,11 +6,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 文件业务类型（2 种）：决定对象键目录、扩展名白名单与单文件大小上限。
+ * 文件业务类型（3 种）：决定对象键目录、扩展名白名单与单文件大小上限。
  *
  * <p>
- * 属于枚举字典层。取值必须与接口文档 4.1 的 {@code bizType} 参数、开发文档 F-05 / K-02
- * 的验收标准保持一致：工单附件 10MB，知识库文档 20MB。
+ * 属于枚举字典层。取值必须与接口文档 4.1 的 {@code bizType} 参数、开发文档 F-05 / F-06 /
+ * K-02 的验收标准保持一致：工单附件 10MB、私信图片 10MB、知识库文档 20MB。
  * </p>
  *
  * <p>
@@ -22,6 +22,9 @@ public enum FileBizType {
 
     /** 工单附件：图片 / PDF / Word / Markdown，单文件 ≤ 10MB。 */
     TICKET("ticket", Set.of("jpg", "jpeg", "png", "pdf", "docx", "md"), 10L * 1024 * 1024),
+
+    /** 私信图片：JPG / PNG / WEBP，单文件 ≤ 10MB；只用于 IMAGE 消息，不收文档。 */
+    MESSAGE("message", Set.of("jpg", "jpeg", "png", "webp"), 10L * 1024 * 1024),
 
     /** 知识库文档：PDF / Word / Markdown，单文件 ≤ 20MB。 */
     KB("kb", Set.of("pdf", "docx", "md"), 20L * 1024 * 1024);
