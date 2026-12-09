@@ -1,15 +1,23 @@
 <script setup>
-import { nextTick, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { demoAgentReply, demoAgentSeed } from '@/mock/prototype'
+import { ragChat } from '@/api/ai'
+import { TIMEOUT_CODE } from '@/api/http'
 import { formatShortDateTime } from '@/utils/format'
 
-/** 快捷提问，仅在会话为空或需要引导时展示。 */
-const QUICK_QUESTIONS = ['查一下 TK20261121000042 的进度', 'DS2208 扫码枪连不上 MES 怎么处理？', '帮我创建一张扫码枪故障工单']
+/** 快捷提问，仅在会话为空时展示。 */
+const QUICK_QUESTIONS = [
+  'P1 工单的响应时限是多少？',
+  '扫码枪连不上 MES 怎么排查？',
+  '设备过保后的报修流程是什么？'
+]
 
-/** 初始化会话内容。 */
-const seed = demoAgentSeed()
+/** 首次打开时的欢迎语。 */
+const WELCOME = '你好，我是知识库坐席。可以直接问我设备手册、处理流程与 SLA 规则，回答会附带知识库引用。'
+
+/** 单条问题长度上限，与接口 7.3 的 question 校验一致。 */
+const MAX_QUESTION_LENGTH = 2000
 
 /** 抽屉是否打开。 */
 const visible = ref(false)
@@ -17,26 +25,23 @@ const visible = ref(false)
 /** 输入框内容。 */
 const draft = ref('')
 
-/** 助手回复中，禁止重复发送。 */
+/** 回答中，禁止重复发送。 */
 const sending = ref(false)
 
-/** 会话消息。 */
-const messages = ref(seed.messages)
+/** 会话消息；assistant 消息可带引用。 */
+const messages = ref([{ id: 0, role: 'assistant', content: WELCOME, citations: [], at: new Date() }])
 
-/** 本次 run 的工具步骤。 */
-const steps = ref(seed.steps)
-
-/** 步骤面板是否展开。 */
-const stepsOpen = ref(true)
-
-/** 待确认的写操作；不为空时展示确认卡片。 */
-const pendingConfirm = ref(null)
+/** 会话 ID：首轮由服务端生成，后续追问原样回传。 */
+const conversationId = ref('')
 
 /** 消息滚动容器。 */
 const bodyRef = ref(null)
 
 /** 消息自增 ID。 */
-let messageId = 1
+let messageId = 0
+
+/** 会话是否已开始（用于隐藏快捷问题）。 */
+const hasConversation = computed(() => Boolean(conversationId.value))
 
 /** 滚动到消息底部。 */
 async function scrollToBottom() {
@@ -51,66 +56,112 @@ async function scrollToBottom() {
  * 追加一条消息。
  *
  * @param {'user'|'assistant'} role 角色
- * @param {string} content 内容
+ * @param {string} content 正文
+ * @param {object[]} [citations] 引用列表，仅助手消息有
+ * @param {string} [retryQuestion] 失败时保留原问题，用于一键重试
  */
-function pushMessage(role, content) {
+function pushMessage(role, content, citations = [], retryQuestion = '') {
   messageId += 1
-  messages.value.push({ id: messageId, role, content, at: new Date() })
+  messages.value.push({ id: messageId, role, content, citations, retryQuestion, at: new Date() })
 }
 
 /**
- * 发送消息并生成模拟回复。
+ * 发起一次问答请求。
+ *
+ * @param {string} question 问题
+ * @returns {Promise<object>} 接口 7.3 的响应
+ */
+function ask(question) {
+  return ragChat({
+    question,
+    ...(conversationId.value ? { conversationId: conversationId.value } : {})
+  })
+}
+
+/**
+ * 发送问题并渲染答案与引用。
+ *
+ * <p>会话过期（404）时自动清空会话并重发一次，避免用户重输；
+ * 超时或 503 时保留原问题并给出重试按钮，不暴露原始错误。</p>
  *
  * @param {string} [text] 指定文本（快捷提问），为空时取输入框
+ * @param {{echo?: boolean}} [options] echo=false 表示重试，不再追加重复的用户气泡
  */
-async function send(text) {
+async function send(text, options = {}) {
   const content = (text ?? draft.value).trim()
   if (!content || sending.value) {
     return
   }
+  if (content.length > MAX_QUESTION_LENGTH) {
+    ElMessage.warning(`问题不能超过 ${MAX_QUESTION_LENGTH} 字`)
+    return
+  }
 
-  pushMessage('user', content)
+  if (options.echo !== false) {
+    pushMessage('user', content)
+  }
   draft.value = ''
   sending.value = true
   await scrollToBottom()
 
-  // 原型：模拟一次 Agent 往返（真实实现见接口文档 AI-03）
-  await new Promise((resolve) => window.setTimeout(resolve, 700))
-  const result = demoAgentReply(content)
-  pushMessage('assistant', result.reply.content)
-  steps.value = [...steps.value.filter((item) => item.status !== 'waiting'), ...result.steps]
-  pendingConfirm.value = result.confirm
-  sending.value = false
-  await scrollToBottom()
+  try {
+    let data
+    try {
+      data = await ask(content)
+    } catch (error) {
+      // 会话不存在、已过期或不属于本人统一 404：清空会话后用新会话重发
+      if (error?.code !== 404 || !conversationId.value) {
+        throw error
+      }
+      conversationId.value = ''
+      ElMessage.info('原会话已过期，已自动开启新会话')
+      data = await ask(content)
+    }
+
+    conversationId.value = data?.conversationId || conversationId.value
+    pushMessage('assistant', data?.answer || '本次没有返回答案，请换个问法再试。', data?.citations || [])
+  } catch (error) {
+    const timeout = error?.code === TIMEOUT_CODE
+    const message = timeout
+      ? 'AI 响应超时，模型可能正忙，请点击重试。'
+      : error?.code === 503
+        ? 'AI 服务暂不可用（模型或知识库依赖异常），请点击重试。'
+        : error?.code === 400
+          ? error.message || '问题格式不正确，请调整后重试。'
+          : '抱歉，本次回答失败，请点击重试。'
+    // 超时与依赖异常可原样重发；400 需要用户改问题，不提供重试
+    const retryable = timeout || error?.code === 503 || error?.code === -1
+    pushMessage('assistant', message, [], retryable ? content : '')
+  } finally {
+    sending.value = false
+    await scrollToBottom()
+  }
 }
 
-/** 确认执行写操作。 */
-async function confirmWrite() {
-  const current = pendingConfirm.value
-  if (!current) {
+/**
+ * 重试失败的问题：移除失败气泡后原样重发，不重复追加用户消息。
+ *
+ * @param {object} message 失败的助手消息
+ */
+function retry(message) {
+  const question = message?.retryQuestion
+  if (!question || sending.value) {
     return
   }
-  pendingConfirm.value = null
-  steps.value = steps.value.map((item) =>
-    item.status === 'waiting'
-      ? { ...item, status: 'success', cost: '1.1s', label: '已创建工单 TK20261121000057' }
-      : item
-  )
-  pushMessage(
-    'assistant',
-    '已创建工单 TK20261121000057，状态「待派单」，紧急度 P1，已通知华东一线支持组。' +
-      '你可以点击工单号查看详情，或继续让我查询其他内容。'
-  )
-  ElMessage.success('工单已创建')
-  await scrollToBottom()
+  const index = messages.value.findIndex((item) => item.id === message.id)
+  if (index >= 0) {
+    messages.value.splice(index, 1)
+  }
+  send(question, { echo: false })
 }
 
-/** 取消写操作，不做任何变更。 */
-async function cancelWrite() {
-  pendingConfirm.value = null
-  steps.value = steps.value.filter((item) => item.status !== 'waiting')
-  pushMessage('assistant', '已取消本次写操作，系统没有任何变更。需要调整信息后再告诉我。')
-  await scrollToBottom()
+/** 开启新会话：清空会话 ID 与消息，下一轮由服务端重新生成。 */
+function newConversation() {
+  conversationId.value = ''
+  messageId = 0
+  messages.value = [{ id: 0, role: 'assistant', content: WELCOME, citations: [], at: new Date() }]
+  draft.value = ''
+  ElMessage.success('已开启新会话')
 }
 
 /** 打开抽屉并滚到底部。 */
@@ -154,8 +205,12 @@ function handleEnter(event) {
           </span>
           <div class="agent__head-text">
             <strong>AI 坐席</strong>
-            <em><i class="agent__online"></i>在线 · 只读操作直接执行，写操作需确认</em>
+            <em><i class="agent__online"></i>知识库问答 · 回答附带引用</em>
           </div>
+          <el-button v-if="hasConversation" text size="small" @click="newConversation">
+            <el-icon><Refresh /></el-icon>
+            新会话
+          </el-button>
           <el-button text class="agent__close" @click="visible = false">
             <el-icon><Close /></el-icon>
           </el-button>
@@ -168,6 +223,32 @@ function handleEnter(event) {
             </span>
             <div class="msg__main">
               <p class="msg__bubble">{{ message.content }}</p>
+
+              <!-- 引用：全部来自检索结果，无命中时为空 -->
+              <div v-if="message.citations?.length" class="cites">
+                <span class="cites__label">知识库引用 {{ message.citations.length }} 条</span>
+                <div v-for="item in message.citations" :key="item.chunkId" class="cite">
+                  <div class="cite__head">
+                    <strong class="cite__title">{{ item.title }}</strong>
+                    <span class="cite__score mono">{{ ((item.score || 0) * 100).toFixed(0) }}%</span>
+                  </div>
+                  <p v-if="item.heading" class="cite__heading">{{ item.heading }}</p>
+                  <p class="cite__snippet">{{ item.snippet }}</p>
+                </div>
+              </div>
+
+              <el-button
+                v-if="message.retryQuestion"
+                size="small"
+                plain
+                class="msg__retry"
+                :loading="sending"
+                @click="retry(message)"
+              >
+                <el-icon><Refresh /></el-icon>
+                重试
+              </el-button>
+
               <span class="msg__time mono">{{ formatShortDateTime(message.at) }}</span>
             </div>
           </div>
@@ -178,49 +259,6 @@ function handleEnter(event) {
               <p class="msg__bubble msg__bubble--typing">
                 <i></i><i></i><i></i>
               </p>
-            </div>
-          </div>
-
-          <!-- 工具步骤 -->
-          <div v-if="steps.length" class="steps">
-            <button type="button" class="steps__toggle" @click="stepsOpen = !stepsOpen">
-              <el-icon><Operation /></el-icon>
-              本次执行 {{ steps.length }} 个工具步骤
-              <el-icon class="steps__caret">
-                <component :is="stepsOpen ? 'ArrowUp' : 'ArrowDown'" />
-              </el-icon>
-            </button>
-            <ul v-show="stepsOpen" class="steps__list">
-              <li v-for="(step, index) in steps" :key="`${step.name}-${index}`" class="step">
-                <span class="step__status" :class="`step__status--${step.status}`"></span>
-                <span class="step__main">
-                  <span class="step__name mono">{{ step.name }}</span>
-                  <span class="step__label">{{ step.label }}</span>
-                </span>
-                <span class="step__cost mono">{{ step.cost }}</span>
-              </li>
-            </ul>
-          </div>
-
-          <!-- 写操作确认卡片 -->
-          <div v-if="pendingConfirm" class="confirm">
-            <span class="confirm__badge">
-              <el-icon><WarningFilled /></el-icon>
-              写操作待确认
-            </span>
-            <p class="confirm__title">
-              工具 <code class="mono">{{ pendingConfirm.tool }}</code>
-            </p>
-            <p class="confirm__target">影响对象：{{ pendingConfirm.target }}</p>
-            <dl class="confirm__params">
-              <div v-for="param in pendingConfirm.params" :key="param.key">
-                <dt class="mono">{{ param.key }}</dt>
-                <dd>{{ param.value }}</dd>
-              </div>
-            </dl>
-            <div class="confirm__actions">
-              <el-button size="small" @click="cancelWrite">取消</el-button>
-              <el-button size="small" type="primary" @click="confirmWrite">确认执行</el-button>
             </div>
           </div>
 
@@ -244,12 +282,12 @@ function handleEnter(event) {
             type="textarea"
             :rows="2"
             resize="none"
-            maxlength="500"
-            placeholder="描述你的问题，Enter 发送，Shift+Enter 换行"
+            :maxlength="MAX_QUESTION_LENGTH"
+            placeholder="输入问题，Enter 发送，Shift+Enter 换行"
             @keydown.enter="handleEnter"
           />
           <div class="agent__footer-bar">
-            <span class="agent__hint">AI 生成内容仅供参考，以工单记录为准</span>
+            <span class="agent__hint">回答只依据知识库检索结果，无命中时会明确告知</span>
             <el-button type="primary" size="small" :loading="sending" @click="send()">发送</el-button>
           </div>
         </footer>
@@ -394,6 +432,7 @@ function handleEnter(event) {
   display: flex;
   flex-direction: column;
   max-width: 82%;
+  min-width: 0;
 }
 
 .msg--user .msg__main {
@@ -422,6 +461,70 @@ function handleEnter(event) {
   margin-top: 3px;
   font-size: 10px;
   color: var(--sd-text-muted);
+}
+
+.msg__retry {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+
+/* 引用 */
+.cites {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cites__label {
+  font-size: 10px;
+  color: var(--sd-text-muted);
+}
+
+.cite {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid #eef2f8;
+  background: #fbfcfe;
+}
+
+.cite__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cite__title {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.cite__score {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--sd-green-soft);
+  color: var(--sd-green);
+  font-size: 10px;
+}
+
+.cite__heading {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: var(--sd-primary);
+}
+
+.cite__snippet {
+  margin: 5px 0 0;
+  font-size: 10.5px;
+  line-height: 1.7;
+  color: var(--sd-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 /* 输入中 */
@@ -457,153 +560,6 @@ function handleEnter(event) {
   40% {
     opacity: 1;
   }
-}
-
-/* 工具步骤 */
-.steps {
-  border: 1px solid var(--sd-line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: #fbfcfe;
-}
-
-.steps__toggle {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border: none;
-  background: transparent;
-  color: var(--sd-text-secondary);
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.steps__caret {
-  margin-left: auto;
-  font-size: 11px;
-}
-
-.steps__list {
-  list-style: none;
-  margin: 0;
-  padding: 2px 12px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.step {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  font-size: 11px;
-}
-
-.step__status {
-  width: 6px;
-  height: 6px;
-  margin-top: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  background: var(--sd-green);
-}
-
-.step__status--waiting {
-  background: var(--sd-orange);
-}
-
-.step__main {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.step__name {
-  font-size: 10px;
-  color: var(--sd-primary);
-}
-
-.step__label {
-  color: var(--sd-text-secondary);
-  line-height: 1.6;
-}
-
-.step__cost {
-  color: var(--sd-text-muted);
-  font-size: 10px;
-}
-
-/* 确认卡片 */
-.confirm {
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid #f5dfb5;
-  background: #fffcf5;
-}
-
-.confirm__badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: #b45309;
-  background: var(--sd-orange-soft);
-  padding: 0 7px;
-  height: 19px;
-  border-radius: 999px;
-}
-
-.confirm__title {
-  margin: 8px 0 0;
-  font-size: 12px;
-}
-
-.confirm__title code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #f2f5fa;
-  font-size: 11px;
-  color: var(--sd-text);
-}
-
-.confirm__target {
-  margin: 4px 0 0;
-  font-size: 11px;
-  color: var(--sd-text-secondary);
-}
-
-.confirm__params {
-  margin: 8px 0 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.confirm__params div {
-  display: flex;
-  gap: 8px;
-  font-size: 11px;
-}
-
-.confirm__params dt {
-  width: 62px;
-  color: var(--sd-text-muted);
-}
-
-.confirm__params dd {
-  margin: 0;
-  color: var(--sd-text);
-}
-
-.confirm__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 10px;
 }
 
 /* 快捷问题 */

@@ -7,7 +7,7 @@ export const TOKEN_KEY = 'sd_token'
 /**
  * 构造带业务状态码的错误对象。
  *
- * @param {number} code 业务/HTTP 状态码
+ * @param {number} code 业务/HTTP 状态码；-1 网络异常，-2 请求超时
  * @param {string} message 可直接展示的中文提示
  * @returns {Error} 附带 code 字段的错误
  */
@@ -16,6 +16,9 @@ function buildError(code, message) {
   error.code = code
   return error
 }
+
+/** 请求超时错误码：axios 无 response，需要与网络异常区分。 */
+export const TIMEOUT_CODE = -2
 
 /**
  * 按 HTTP 状态码给兜底提示。
@@ -63,7 +66,10 @@ http.interceptors.response.use(
   (error) => {
     const config = error.config || {}
     const status = error.response?.status
-    const message = error.response?.data?.message || fallbackMessage(status)
+    // 超时没有 response，axios 原文是英文，这里统一成可操作的中文提示
+    const isTimeout = error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT' || /timeout/i.test(error.message || '')
+    const message = error.response?.data?.message
+      || (isTimeout ? '请求超时，请重试' : fallbackMessage(status))
 
     if (status === 401 && !config.skipAuthRedirect) {
       // 交给根组件统一处理跳转，HTTP 层不依赖 router / store
@@ -72,7 +78,7 @@ http.interceptors.response.use(
     if (!config.silent) {
       ElMessage.error(message)
     }
-    return Promise.reject(buildError(status || -1, message))
+    return Promise.reject(buildError(isTimeout ? TIMEOUT_CODE : (status || -1), message))
   }
 )
 

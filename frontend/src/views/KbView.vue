@@ -1,15 +1,13 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
-import PrototypeBadge from '@/components/PrototypeBadge.vue'
-import { demoKbArticles } from '@/mock/prototype'
-import { CATEGORY_LABELS, CATEGORY_OPTIONS } from '@/utils/dict'
+import { kbApi } from '@/api/kb'
 import { formatShortDateTime } from '@/utils/format'
 
 /**
- * 知识库文章状态展示配置。
+ * 知识文章状态展示配置。
  *
  * <p>状态取值与开发文档 P-06 一致：PENDING 灰、PARSING/INDEXING 蓝、
  * READY 绿、FAILED 红（悬浮显示失败原因）。</p>
@@ -27,62 +25,93 @@ const STATUS_FILTERS = [
   { value: '', label: '全部状态' },
   { value: 'READY', label: '已就绪' },
   { value: 'PENDING', label: '待解析' },
+  { value: 'PARSING', label: '解析中' },
   { value: 'INDEXING', label: '索引中' },
   { value: 'FAILED', label: '失败' }
 ]
 
+/** 分类预置项；后端分类为自由字符串（≤32），因此下拉允许自定义输入。 */
+const KB_CATEGORIES = ['设备手册', '故障案例', '操作流程', '安全规范', '软件使用', '其他']
+
+/** 每页条数，与后端分页上限 100 一致，取常用的三档。 */
+const PAGE_SIZES = [10, 20, 50]
+
+/** 处理中状态的轮询间隔，上传/重建后用于自动刷新到终态。 */
+const POLL_INTERVAL = 5000
+
+/** 轮询次数上限，避免异常数据导致无限刷新（5 分钟）。 */
+const MAX_POLL_TIMES = 60
+
+/** 上传文档大小上限 20MB，与接口文档 6.7 一致。 */
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
 const route = useRoute()
 const router = useRouter()
 
-/** 文章列表，原型阶段保存在内存中。 */
-const articles = ref(demoKbArticles())
+/** 列表加载态（首次与翻页展示骨架）。 */
+const loading = ref(false)
+/** 当前页文章。 */
+const records = ref([])
+/** 满足筛选条件的总条数。 */
+const total = ref(0)
 
-const keyword = ref('')
-const statusFilter = ref('')
+/** 查询条件。 */
+const query = reactive({ keyword: '', category: '', status: '', page: 1, size: 10 })
 
 const drawerVisible = ref(false)
 const saving = ref(false)
 
 /** 编辑抽屉表单。 */
-const form = reactive({
-  id: null,
-  title: '',
-  category: 'OTHER',
-  content: ''
+const form = reactive({ id: null, title: '', category: '', content: '', source: '' })
+
+/** 抽屉内正在编辑的文章详情，用于展示状态与原文件。 */
+const currentArticle = ref(null)
+
+/** 上传文档弹窗。 */
+const uploadDialog = reactive({ visible: false, file: null, title: '', category: '', source: '', submitting: false })
+/** el-upload 实例，上传后需要清空内部文件列表才能再次选择同一文件。 */
+const uploadRef = ref(null)
+
+/** 列表展示区间文案。 */
+const rangeText = computed(() => {
+  if (total.value === 0) {
+    return '暂无数据'
+  }
+  const start = (query.page - 1) * query.size + 1
+  const end = Math.min(query.page * query.size, total.value)
+  return `显示 ${start}-${end} 篇，共 ${total.value} 篇`
 })
 
-/** 按关键词与状态过滤后的文章。 */
-const filteredArticles = computed(() => {
-  const text = keyword.value.trim().toLowerCase()
-  return articles.value.filter((item) => {
-    const matchStatus = !statusFilter.value || item.status === statusFilter.value
-    const matchKeyword =
-      !text ||
-      item.title.toLowerCase().includes(text) ||
-      (CATEGORY_LABELS[item.category] || '').includes(text)
-    return matchStatus && matchKeyword
+/** 本页统计，口径在界面上明确标注「本页」。 */
+const pageStats = computed(() => {
+  const stats = { ready: 0, running: 0, failed: 0 }
+  records.value.forEach((item) => {
+    if (item.status === 'READY') {
+      stats.ready += 1
+    } else if (item.status === 'PARSING' || item.status === 'INDEXING') {
+      stats.running += 1
+    } else if (item.status === 'FAILED') {
+      stats.failed += 1
+    }
   })
+  return stats
 })
 
-/** 统计：文章总数。 */
-const totalCount = computed(() => articles.value.length)
-
-/** 统计：已就绪数量。 */
-const readyCount = computed(() => articles.value.filter((item) => item.status === 'READY').length)
-
-/** 统计：处理中数量（解析中 / 索引中）。 */
-const runningCount = computed(() =>
-  articles.value.filter((item) => ['PARSING', 'INDEXING'].includes(item.status)).length
+/** 本页是否存在处理中的文章：存在时启动轮询，全部结束后停止。 */
+const hasRunning = computed(() =>
+  records.value.some((item) => ['PARSING', 'INDEXING'].includes(item.status))
 )
-
-/** 统计：失败数量。 */
-const failedCount = computed(() => articles.value.filter((item) => item.status === 'FAILED').length)
 
 /** 抽屉标题。 */
 const drawerTitle = computed(() => (form.id ? '编辑知识文章' : '新建知识文章'))
 
 /** 是否为新建。 */
 const isCreating = computed(() => form.id === null)
+
+/** 轮询定时器。 */
+let pollTimer = null
+/** 本轮轮询已执行次数。 */
+let pollTimes = 0
 
 /**
  * 取状态展示配置。
@@ -94,34 +123,147 @@ function statusMeta(status) {
   return KB_STATUS[status] || { label: status, variant: 'pending', hint: '' }
 }
 
+/**
+ * 组装列表请求参数，空条件不传。
+ *
+ * @returns {object} 接口 6.1 的查询参数
+ */
+function buildParams() {
+  const params = { page: query.page, size: query.size }
+  const keyword = query.keyword.trim()
+  if (keyword) {
+    params.keyword = keyword
+  }
+  if (query.category) {
+    params.category = query.category
+  }
+  if (query.status) {
+    params.status = query.status
+  }
+  return params
+}
+
+/**
+ * 拉取当前页文章。
+ *
+ * @param {boolean} [quiet] 静默刷新：轮询时不显示加载态，避免表格闪烁
+ */
+async function loadList(quiet = false) {
+  if (!quiet) {
+    loading.value = true
+  }
+  try {
+    const data = await kbApi.page(buildParams())
+    records.value = data?.records || []
+    total.value = data?.total || 0
+    // 删除或筛选后当前页可能越界，回退到最后一页
+    const lastPage = Math.max(1, Math.ceil(total.value / query.size))
+    if (records.value.length === 0 && query.page > lastPage) {
+      query.page = lastPage
+      await loadList(quiet)
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+/** 点击查询：回到第一页。 */
+function handleSearch() {
+  query.page = 1
+  loadList()
+}
+
+/** 重置筛选条件。 */
+function handleReset() {
+  query.keyword = ''
+  query.category = ''
+  query.status = ''
+  query.page = 1
+  loadList()
+}
+
+/**
+ * 页码变化。
+ *
+ * @param {number} page 新页码
+ */
+function handlePageChange(page) {
+  query.page = page
+  loadList()
+}
+
+/**
+ * 每页条数变化，回到第一页避免越界。
+ *
+ * @param {number} size 新每页条数
+ */
+function handleSizeChange(size) {
+  query.size = size
+  query.page = 1
+  loadList()
+}
+
+/** 启动轮询：上传、保存并索引、重建索引后等待后端异步任务推进状态。 */
+function startPolling() {
+  if (pollTimer) {
+    return
+  }
+  pollTimes = 0
+  pollTimer = window.setInterval(() => {
+    pollTimes += 1
+    if (pollTimes > MAX_POLL_TIMES) {
+      stopPolling()
+      return
+    }
+    loadList(true)
+  }, POLL_INTERVAL)
+}
+
+/** 停止轮询。 */
+function stopPolling() {
+  if (pollTimer) {
+    window.clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+watch(hasRunning, (running) => (running ? startPolling() : stopPolling()))
+onBeforeUnmount(stopPolling)
+
 /** 把编辑表单重置为空。 */
 function resetForm() {
   form.id = null
   form.title = ''
-  form.category = 'OTHER'
+  form.category = ''
   form.content = ''
+  form.source = ''
+  currentArticle.value = null
 }
 
 /**
- * 用文章数据回填表单。
+ * 用文章详情回填表单。
  *
- * @param {object} article 文章
+ * @param {object} article 文章详情
  */
 function fillForm(article) {
   form.id = article.id
-  form.title = article.title
-  form.category = article.category
-  form.content = article.content
+  form.title = article.title || ''
+  form.category = article.category || ''
+  form.content = article.content || ''
+  form.source = article.source || ''
+  currentArticle.value = article
 }
 
 /**
  * 根据路由同步抽屉：/kb 关闭，/kb/new 新建，/kb/:id 编辑。
  *
- * <p>把抽屉状态放在 URL 上，便于刷新与回退，符合「所有列表记住筛选条件」的通用规则。</p>
+ * <p>把抽屉状态放在 URL 上，便于刷新与回退。列表接口不返回正文，
+ * 编辑时再单独请求详情（接口 6.3）。</p>
  */
-function syncFromRoute() {
+async function syncFromRoute() {
   if (route.name === 'kb') {
     drawerVisible.value = false
+    currentArticle.value = null
     return
   }
 
@@ -132,14 +274,22 @@ function syncFromRoute() {
   }
 
   const id = Number(route.params.id)
-  const article = articles.value.find((item) => item.id === id)
-  if (!article) {
-    ElMessage.warning('文章不存在或已被删除')
+  if (!Number.isInteger(id) || id <= 0) {
     router.replace('/kb')
     return
   }
-  fillForm(article)
+
   drawerVisible.value = true
+  try {
+    fillForm(await kbApi.detail(id))
+  } catch (error) {
+    drawerVisible.value = false
+    router.replace('/kb')
+    if (error?.code === 404) {
+      ElMessage.warning('文章不存在或已被删除')
+      loadList()
+    }
+  }
 }
 
 /** 新建文章：跳路由，由 syncFromRoute 打开抽屉。 */
@@ -150,7 +300,7 @@ function openCreate() {
 /**
  * 打开编辑。
  *
- * @param {object} article 文章
+ * @param {object} article 列表项
  */
 function openEdit(article) {
   router.push(`/kb/${article.id}`)
@@ -164,7 +314,7 @@ function closeDrawer() {
 /**
  * 保存文章。
  *
- * @param {boolean} indexAfter 是否保存后立即重建索引
+ * @param {boolean} indexAfter 是否保存后立即提交索引（接口 6.6）
  */
 async function save(indexAfter = false) {
   if (!form.title.trim()) {
@@ -176,45 +326,34 @@ async function save(indexAfter = false) {
     return
   }
 
+  const payload = {
+    title: form.title.trim(),
+    content: form.content,
+    category: form.category || undefined,
+    source: form.source.trim() || undefined
+  }
+
   saving.value = true
   try {
-    const nextStatus = indexAfter ? 'INDEXING' : 'PENDING'
-    let target = null
-
-    if (isCreating.value) {
-      const nextId = Math.max(0, ...articles.value.map((item) => item.id)) + 1
-      target = {
-        id: nextId,
-        title: form.title.trim(),
-        category: form.category,
-        status: nextStatus,
-        chunks: 0,
-        author: '当前登录人',
-        updatedAt: new Date(),
-        content: form.content
-      }
-      articles.value.unshift(target)
-    } else {
-      const article = articles.value.find((item) => item.id === form.id)
-      if (article) {
-        article.title = form.title.trim()
-        article.category = form.category
-        article.content = form.content
-        article.updatedAt = new Date()
-        article.status = nextStatus
-        target = article
-      }
-    }
+    const article = isCreating.value
+      ? await kbApi.create(payload)
+      : await kbApi.update(form.id, payload)
 
     closeDrawer()
+    await loadList()
 
-    if (indexAfter && target) {
-      ElMessage.info('已保存并提交索引任务')
-      window.setTimeout(() => {
-        target.status = 'READY'
-        target.chunks = Math.max(target.chunks, 10)
-        ElMessage.success(`《${target.title}》索引完成`)
-      }, 4000)
+    if (indexAfter && article?.id) {
+      try {
+        await kbApi.rebuild(article.id)
+        ElMessage.success('已保存并提交索引，完成后状态自动更新')
+      } catch (error) {
+        if (error?.code === 409) {
+          ElMessage.warning('该文章正在索引中，请稍后再试')
+        } else {
+          ElMessage.error(error?.message || '索引任务提交失败')
+        }
+      }
+      await loadList(true)
     } else {
       ElMessage.success('文章已保存，正文变更后需重建索引才会参与 AI 推荐')
     }
@@ -224,9 +363,9 @@ async function save(indexAfter = false) {
 }
 
 /**
- * 重建索引：二次确认后进入索引中，原型用定时器模拟完成。
+ * 重建索引。
  *
- * @param {object} article 文章
+ * @param {object} article 列表项
  */
 async function rebuild(article) {
   try {
@@ -239,90 +378,171 @@ async function rebuild(article) {
     return
   }
 
-  article.status = 'INDEXING'
-  ElMessage.info('索引任务已提交，完成后状态自动更新')
-  window.setTimeout(() => {
-    if (article.status === 'INDEXING') {
-      article.status = 'READY'
-      article.chunks = Math.max(article.chunks, 8)
-      article.updatedAt = new Date()
-      ElMessage.success(`《${article.title}》索引完成，共 ${article.chunks} 个片段`)
+  try {
+    await kbApi.rebuild(article.id)
+    article.status = 'INDEXING'
+    ElMessage.success('索引任务已提交，完成后状态自动更新')
+  } catch (error) {
+    if (error?.code === 409) {
+      ElMessage.warning('该文章正在索引中，请稍后再试')
+    } else {
+      ElMessage.error(error?.message || '索引任务提交失败')
     }
-  }, 4000)
+  }
 }
 
 /**
  * 删除文章。
  *
- * @param {object} article 文章
+ * @param {object} article 列表项
  */
 async function remove(article) {
   try {
     await ElMessageBox.confirm(
-      `删除后该文章不再参与 AI 知识推荐，历史引用记录保留。确定删除《${article.title}》吗？`,
+      `删除后该文章及其索引分块将一并移除，不再参与 AI 知识推荐。确定删除《${article.title}》吗？`,
       '删除知识文章',
       { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
     )
   } catch {
     return
   }
-  articles.value = articles.value.filter((item) => item.id !== article.id)
+
+  await kbApi.remove(article.id)
   ElMessage.success('已删除')
+  await loadList()
 }
 
-/** 上传文件：原型只提示解析动作，不真正上传。 */
-function handleUpload(file) {
-  ElMessage.info(`原型演示：已选择《${file.name}》，保存并索引时解析正文`)
+/**
+ * 选择待上传文档：校验格式与大小后打开信息确认弹窗。
+ *
+ * @param {object} uploadFile el-upload 的文件对象
+ */
+function handleFileChange(uploadFile) {
+  uploadRef.value?.clearFiles()
+  const raw = uploadFile?.raw
+  if (!raw) {
+    return
+  }
+  const extension = raw.name.split('.').pop()?.toLowerCase()
+  if (!['pdf', 'docx', 'md'].includes(extension)) {
+    ElMessage.warning('仅支持 pdf / docx / md 文档')
+    return
+  }
+  if (raw.size > MAX_UPLOAD_BYTES) {
+    ElMessage.warning('文档不能超过 20MB')
+    return
+  }
+  uploadDialog.file = raw
+  uploadDialog.title = raw.name.replace(/\.[^.]+$/, '')
+  uploadDialog.category = ''
+  uploadDialog.source = ''
+  uploadDialog.visible = true
+}
+
+/** 提交上传：创建文章并异步解析索引。 */
+async function submitUpload() {
+  if (!uploadDialog.file || uploadDialog.submitting) {
+    return
+  }
+  uploadDialog.submitting = true
+  try {
+    await kbApi.upload(uploadDialog.file, {
+      title: uploadDialog.title.trim() || undefined,
+      category: uploadDialog.category || undefined,
+      source: uploadDialog.source.trim() || undefined
+    })
+    uploadDialog.visible = false
+    ElMessage.success('文档已上传，正在解析与索引，完成后状态自动更新')
+    query.page = 1
+    await loadList()
+    startPolling()
+  } finally {
+    uploadDialog.submitting = false
+  }
 }
 
 watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
+watch(() => [query.status, query.category], () => handleSearch())
+
+// 进入页面即拉第一页；抽屉路由（/kb/new、/kb/:id）同样需要列表数据
+onMounted(() => loadList())
 </script>
 
 <template>
   <div class="kb">
     <div class="kb__head">
       <div>
-        <h1 class="kb__title">
-          知识库
-          <PrototypeBadge />
-        </h1>
-        <p class="kb__desc">沉淀故障处理经验，供 AI 知识推荐与坐席检索；正文变更后需重建索引。</p>
+        <h1 class="kb__title">知识库</h1>
+        <p class="kb__desc">沉淀故障处理经验，供 AI 知识推荐与坐席问答检索；正文变更后需重建索引。</p>
       </div>
-      <el-button type="primary" @click="openCreate">
-        <el-icon><Plus /></el-icon>
-        新建文章
-      </el-button>
+      <div class="kb__actions">
+        <el-upload
+          ref="uploadRef"
+          :auto-upload="false"
+          :show-file-list="false"
+          accept=".pdf,.docx,.md"
+          :on-change="handleFileChange"
+        >
+          <el-button>
+            <el-icon><Upload /></el-icon>
+            上传文档
+          </el-button>
+        </el-upload>
+        <el-button type="primary" @click="openCreate">
+          <el-icon><Plus /></el-icon>
+          新建文章
+        </el-button>
+      </div>
     </div>
 
-    <!-- 概览 -->
+    <!-- 概览：总数取服务端，状态分布为本页口径 -->
     <div class="kb__stats">
       <div class="kb-stat">
         <span class="kb-stat__label">文章总数</span>
-        <strong>{{ totalCount }}</strong>
+        <strong>{{ total }}</strong>
       </div>
       <div class="kb-stat">
-        <span class="kb-stat__label">已就绪</span>
-        <strong class="kb-stat__value--green">{{ readyCount }}</strong>
+        <span class="kb-stat__label">本页已就绪</span>
+        <strong class="kb-stat__value--green">{{ pageStats.ready }}</strong>
       </div>
       <div class="kb-stat">
-        <span class="kb-stat__label">处理中</span>
-        <strong class="kb-stat__value--blue">{{ runningCount }}</strong>
+        <span class="kb-stat__label">本页处理中</span>
+        <strong class="kb-stat__value--blue">{{ pageStats.running }}</strong>
       </div>
       <div class="kb-stat">
-        <span class="kb-stat__label">索引失败</span>
-        <strong class="kb-stat__value--red">{{ failedCount }}</strong>
+        <span class="kb-stat__label">本页失败</span>
+        <strong class="kb-stat__value--red">{{ pageStats.failed }}</strong>
       </div>
     </div>
 
     <section class="sd-card">
       <div class="kb__filters">
-        <el-input v-model="keyword" class="kb__search" placeholder="搜索标题或分类" clearable>
+        <el-input
+          v-model="query.keyword"
+          class="kb__search"
+          placeholder="搜索标题"
+          clearable
+          @keyup.enter="handleSearch"
+          @clear="handleSearch"
+        >
           <template #prefix>
             <el-icon><Search /></el-icon>
           </template>
         </el-input>
 
-        <el-select v-model="statusFilter" class="kb__status" placeholder="全部状态">
+        <el-select
+          v-model="query.category"
+          class="kb__status"
+          placeholder="全部分类"
+          clearable
+          filterable
+          allow-create
+          default-first-option
+        >
+          <el-option v-for="item in KB_CATEGORIES" :key="item" :label="item" :value="item" />
+        </el-select>
+
+        <el-select v-model="query.status" class="kb__status" placeholder="全部状态">
           <el-option
             v-for="item in STATUS_FILTERS"
             :key="item.value"
@@ -331,17 +551,19 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
           />
         </el-select>
 
-        <span class="kb__count">共 {{ filteredArticles.length }} 篇</span>
+        <el-button @click="handleSearch">查询</el-button>
+        <el-button text @click="handleReset">重置</el-button>
       </div>
 
-      <el-table :data="filteredArticles" style="width: 100%">
+      <el-table v-loading="loading" :data="records" style="width: 100%">
         <el-table-column label="文章" min-width="300">
           <template #default="{ row }">
             <div class="kb-cell">
               <span class="kb-cell__title">{{ row.title }}</span>
               <em class="kb-cell__meta">
-                {{ CATEGORY_LABELS[row.category] || row.category }} · {{ row.author }} 更新于
-                {{ formatShortDateTime(row.updatedAt) }}
+                <template v-if="row.category">{{ row.category }} · </template>
+                v{{ row.version }} · 更新于 {{ formatShortDateTime(row.updatedAt) }}
+                <template v-if="row.source"> · {{ row.source }}</template>
               </em>
             </div>
           </template>
@@ -350,7 +572,7 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
         <el-table-column label="状态" width="112">
           <template #default="{ row }">
             <el-tooltip
-              :content="row.status === 'FAILED' ? row.failReason || statusMeta(row.status).hint : statusMeta(row.status).hint"
+              :content="row.status === 'FAILED' ? row.errorMessage || statusMeta(row.status).hint : statusMeta(row.status).hint"
               placement="top"
             >
               <span class="kb-status" :class="`kb-status--${statusMeta(row.status).variant}`">
@@ -362,7 +584,7 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
 
         <el-table-column label="分块数" width="88" align="center">
           <template #default="{ row }">
-            <span class="mono kb-chunks">{{ row.chunks }}</span>
+            <span class="mono kb-chunks">{{ row.chunkCount ?? 0 }}</span>
           </template>
         </el-table-column>
 
@@ -390,6 +612,20 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
           </div>
         </template>
       </el-table>
+
+      <div class="kb__pagination">
+        <span class="kb__range">{{ rangeText }}</span>
+        <el-pagination
+          :current-page="query.page"
+          :page-size="query.size"
+          :page-sizes="PAGE_SIZES"
+          :total="total"
+          layout="sizes, prev, pager, next"
+          background
+          @current-change="handlePageChange"
+          @size-change="handleSizeChange"
+        />
+      </div>
     </section>
 
     <!-- 编辑抽屉 -->
@@ -403,18 +639,30 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
       <div class="kb-form">
         <el-form label-position="top">
           <el-form-item label="标题" required>
-            <el-input v-model="form.title" maxlength="128" show-word-limit placeholder="例如：DS2208 扫码枪驱动安装与故障排查" />
+            <el-input
+              v-model="form.title"
+              maxlength="255"
+              show-word-limit
+              placeholder="例如：DS2208 扫码枪驱动安装与故障排查"
+            />
           </el-form-item>
 
-          <el-form-item label="分类" required>
-            <el-select v-model="form.category" class="kb-form__category">
-              <el-option
-                v-for="item in CATEGORY_OPTIONS"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
+          <el-form-item label="分类">
+            <el-select
+              v-model="form.category"
+              class="kb-form__category"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              placeholder="选择或输入分类"
+            >
+              <el-option v-for="item in KB_CATEGORIES" :key="item" :label="item" :value="item" />
             </el-select>
+          </el-form-item>
+
+          <el-form-item label="来源">
+            <el-input v-model="form.source" maxlength="255" placeholder="例如：厂商手册 V2" />
           </el-form-item>
 
           <el-form-item label="正文（Markdown）" required>
@@ -427,27 +675,23 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
             />
           </el-form-item>
 
-          <el-form-item label="附件">
-            <el-upload
-              drag
-              :auto-upload="false"
-              :show-file-list="false"
-              accept=".md,.txt,.pdf,.docx"
-              :on-change="handleUpload"
-              class="kb-upload"
-            >
-              <el-icon class="kb-upload__icon"><UploadFilled /></el-icon>
-              <div class="kb-upload__text">拖拽 PDF / Word / Markdown 到这里，或点击选择</div>
-              <div class="kb-upload__hint">原型阶段仅演示选择动作，保存并索引时解析正文</div>
-            </el-upload>
+          <el-form-item v-if="currentArticle?.fileUrl" label="原始文件">
+            <a class="kb-file" :href="currentArticle.fileUrl" target="_blank" rel="noopener">
+              <el-icon><Document /></el-icon>
+              下载原文件
+            </a>
+            <p class="kb-file__hint">上传文档的正文由解析生成；如需替换内容，请删除后重新上传。</p>
           </el-form-item>
         </el-form>
 
-        <div v-if="!isCreating" class="kb-form__status">
+        <div v-if="!isCreating && currentArticle" class="kb-form__status">
           <span>当前索引状态</span>
-          <span class="kb-status" :class="`kb-status--${statusMeta(articles.find((item) => item.id === form.id)?.status || 'PENDING').variant}`">
-            {{ statusMeta(articles.find((item) => item.id === form.id)?.status || 'PENDING').label }}
+          <span class="kb-status" :class="`kb-status--${statusMeta(currentArticle.status).variant}`">
+            {{ statusMeta(currentArticle.status).label }}
           </span>
+          <em v-if="currentArticle.status === 'FAILED' && currentArticle.errorMessage" class="kb-form__error">
+            {{ currentArticle.errorMessage }}
+          </em>
         </div>
       </div>
 
@@ -459,6 +703,49 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
         </div>
       </template>
     </el-drawer>
+
+    <!-- 上传文档弹窗 -->
+    <el-dialog
+      v-model="uploadDialog.visible"
+      title="上传文档并入库"
+      width="480px"
+      :close-on-click-modal="false"
+    >
+      <el-form label-position="top">
+        <el-form-item label="文件">
+          <span class="kb-upload-file">
+            {{ uploadDialog.file?.name }}
+            <em>{{ Math.ceil((uploadDialog.file?.size || 0) / 1024) }} KB</em>
+          </span>
+        </el-form-item>
+        <el-form-item label="标题">
+          <el-input v-model="uploadDialog.title" maxlength="255" placeholder="不填则使用文件名" />
+        </el-form-item>
+        <el-form-item label="分类">
+          <el-select
+            v-model="uploadDialog.category"
+            class="kb-form__category"
+            filterable
+            allow-create
+            default-first-option
+            clearable
+            placeholder="选择或输入分类"
+          >
+            <el-option v-for="item in KB_CATEGORIES" :key="item" :label="item" :value="item" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="来源">
+          <el-input v-model="uploadDialog.source" maxlength="255" placeholder="例如：厂商手册 V2" />
+        </el-form-item>
+      </el-form>
+      <p class="kb-upload-tip">上传后后端异步解析、分块与索引，状态自动刷新，期间可关闭本页。</p>
+      <template #footer>
+        <el-button @click="uploadDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="uploadDialog.submitting" @click="submitUpload">
+          上传并解析
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -476,10 +763,13 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
   gap: 16px;
 }
 
-.kb__title {
+.kb__actions {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.kb__title {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
@@ -546,12 +836,6 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
   width: 140px;
 }
 
-.kb__count {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--sd-text-muted);
-}
-
 /* 表格 */
 .kb-cell {
   display: flex;
@@ -577,6 +861,19 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
 .kb-chunks {
   font-size: 12px;
   color: var(--sd-text-secondary);
+}
+
+/* 分页 */
+.kb__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
+.kb__range {
+  font-size: 12px;
+  color: var(--sd-text-muted);
 }
 
 /* 状态标签 */
@@ -646,33 +943,18 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
   line-height: 1.8;
 }
 
-.kb-upload {
-  width: 100%;
-}
-
-.kb-upload :deep(.el-upload) {
-  width: 100%;
-}
-
-.kb-upload :deep(.el-upload-dragger) {
-  padding: 18px 12px;
-  border-radius: 10px;
-}
-
-.kb-upload__icon {
-  font-size: 26px;
-  color: #a9b6c9;
-}
-
-.kb-upload__text {
-  margin-top: 6px;
+.kb-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
-  color: var(--sd-text-secondary);
+  color: var(--sd-primary);
+  text-decoration: none;
 }
 
-.kb-upload__hint {
-  margin-top: 2px;
-  font-size: 10px;
+.kb-file__hint {
+  margin: 6px 0 0;
+  font-size: 11px;
   color: var(--sd-text-muted);
 }
 
@@ -685,10 +967,38 @@ watch(() => [route.name, route.params.id], syncFromRoute, { immediate: true })
   color: var(--sd-text-muted);
 }
 
+.kb-form__error {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--sd-red);
+}
+
 .kb-form__footer {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+/* 上传弹窗 */
+.kb-upload-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--sd-text);
+}
+
+.kb-upload-file em {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--sd-text-muted);
+}
+
+.kb-upload-tip {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--sd-text-muted);
 }
 
 @media (max-width: 1100px) {

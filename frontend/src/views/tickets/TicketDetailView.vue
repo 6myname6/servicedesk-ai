@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
-import PrototypeBadge from '@/components/PrototypeBadge.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import UrgencyTag from '@/components/UrgencyTag.vue'
 import {
@@ -15,18 +14,23 @@ import {
   getTicketFeedback,
   listAssignableEngineers,
   submitTicketFeedback,
-  transitionTicket
+  transitionTicket,
+  updateTicket
 } from '@/api/tickets'
+import { deviceApi } from '@/api/admin'
 import { slaApi } from '@/api/sla'
-import { demoAiSuggestions } from '@/mock/prototype'
+import { suggestForTicket } from '@/api/ai'
+import { TIMEOUT_CODE } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import {
   CATEGORY_LABELS,
+  CATEGORY_OPTIONS,
   EVENT_LABELS,
   LEVEL_LABELS,
   ROLE_LABELS,
   STATUS_LABELS,
-  TERMINAL_STATUSES
+  TERMINAL_STATUSES,
+  URGENCY_OPTIONS
 } from '@/utils/dict'
 import {
   formatDate,
@@ -106,11 +110,15 @@ const loading = ref(true)
 /** 404 或加载失败时的空态文案。 */
 const loadError = ref('')
 
-/** AI 知识建议：接口 7.2 未实现，暂用原型数据。 */
-const aiSuggestions = ref(demoAiSuggestions())
-/** AI 建议处理结果：id → adopted / ignored。 */
+/** AI 知识建议：接口 7.2 返回的建议正文与引用。 */
+const aiSuggest = ref(null)
+/** AI 建议加载中。 */
+const aiLoading = ref(false)
+/** AI 建议失败提示，用于空态与重试。 */
+const aiError = ref('')
+/** AI 建议处理结果：chunkId → adopted / ignored。 */
 const suggestionState = reactive({})
-/** 是否展开全部 AI 建议。 */
+/** 是否展开全部引用。 */
 const showAllSuggestions = ref(false)
 
 /** SLA 策略缓存，用于计算解决时钟进度条总时长。 */
@@ -145,6 +153,20 @@ const transitionDialog = reactive({
 
 /** 取消工单弹窗。 */
 const cancelDialog = reactive({ visible: false, preset: '', custom: '', submitting: false })
+
+/**
+ * 编辑工单弹窗。
+ *
+ * <p>报修人仅 NEW 可改，主管与管理员在工单结束前可改，与后端
+ * {@code TicketAccessGuard.assertEditable} 一致；最终仍由后端判定。</p>
+ */
+const editDialog = reactive({
+  visible: false,
+  submitting: false,
+  deviceLoading: false,
+  devices: [],
+  form: { title: '', description: '', category: '', urgency: '', deviceId: null }
+})
 
 /** 当前状态。 */
 const status = computed(() => ticket.value?.status || '')
@@ -260,10 +282,14 @@ const timeline = computed(() =>
   })
 )
 
-/** 当前展示的 AI 建议。 */
-const visibleSuggestions = computed(() =>
-  showAllSuggestions.value ? aiSuggestions.value : aiSuggestions.value.slice(0, 3)
-)
+/** 当前展示的 AI 引用：默认 3 条，可展开。 */
+const visibleCitations = computed(() => {
+  const citations = aiSuggest.value?.citations || []
+  return showAllSuggestions.value ? citations : citations.slice(0, 3)
+})
+
+/** 是否可跳转知识文章原文：知识库仅主管与管理员可见。 */
+const canOpenKb = computed(() => auth.canManageAssets)
 
 /** 返回工单列表。 */
 function backToList() {
@@ -307,10 +333,41 @@ async function ensurePolicies() {
   }
 }
 
+/**
+ * 拉取工单知识建议（接口 7.2）。
+ *
+ * <p>报修人不展示 AI 建议，不发起请求；AI 失败只影响建议卡片，不影响工单主信息。</p>
+ */
+async function loadSuggestions() {
+  if (isReporter.value || aiLoading.value || !ticket.value) {
+    return
+  }
+  aiLoading.value = true
+  aiError.value = ''
+  try {
+    aiSuggest.value = await suggestForTicket(ticket.value.id)
+  } catch (error) {
+    aiSuggest.value = null
+    aiError.value =
+      error?.code === 404
+        ? '工单不存在或无权访问'
+        : error?.code === TIMEOUT_CODE
+          ? 'AI 响应超时，模型可能正忙，请重试'
+          : error?.code === 503
+            ? 'AI 服务暂不可用，请稍后重试'
+            : 'AI 建议加载失败，请重试'
+  } finally {
+    aiLoading.value = false
+  }
+}
+
 /** 加载详情、时间线与评价。 */
 async function loadTicket() {
   loading.value = true
   loadError.value = ''
+  aiSuggest.value = null
+  aiError.value = ''
+  Object.keys(suggestionState).forEach((key) => delete suggestionState[key])
   try {
     const id = route.params.id
     const [detail, eventList] = await Promise.all([getTicketDetail(id), getTicketEvents(id)])
@@ -321,6 +378,7 @@ async function loadTicket() {
       await loadFeedback()
     }
     ensurePolicies()
+    loadSuggestions()
   } catch (error) {
     ticket.value = null
     loadError.value =
@@ -341,6 +399,7 @@ function handleWriteError(error) {
     dispatchDialog.visible = false
     transitionDialog.visible = false
     cancelDialog.visible = false
+    editDialog.visible = false
     loadTicket()
   }
 }
@@ -489,6 +548,89 @@ async function submitComment() {
   }
 }
 
+/** 是否显示编辑入口：工程师不可编辑；报修人仅待派单；主管与管理员在终态前可编辑。 */
+const canEdit = computed(() => {
+  if (!ticket.value) {
+    return false
+  }
+  if (auth.role === 'ENGINEER' || isTerminal.value) {
+    return false
+  }
+  if (auth.role === 'REPORTER') {
+    return status.value === 'NEW'
+  }
+  return ['SUPERVISOR', 'ADMIN'].includes(auth.role)
+})
+
+/** 打开编辑工单弹窗。 */
+function openEdit() {
+  if (!ticket.value) {
+    return
+  }
+  editDialog.form.title = ticket.value.title || ''
+  editDialog.form.description = ticket.value.description || ''
+  editDialog.form.category = ticket.value.category || 'OTHER'
+  editDialog.form.urgency = ticket.value.urgency || 'P2'
+  editDialog.form.deviceId = ticket.value.device?.id || null
+  editDialog.visible = true
+  loadEditDevices()
+}
+
+/** 加载该客户名下设备，供编辑时更换设备；报修人无档案查询权限，只展示当前设备。 */
+async function loadEditDevices() {
+  const customerId = ticket.value?.customer?.id
+  const currentDevice = ticket.value?.device
+  if (!customerId || !auth.canManageAssets) {
+    editDialog.devices = currentDevice ? [currentDevice] : []
+    return
+  }
+  editDialog.deviceLoading = true
+  try {
+    const data = await deviceApi.page({ customerId, page: 1, size: 100 })
+    editDialog.devices = data?.records || []
+  } catch {
+    editDialog.devices = currentDevice ? [currentDevice] : []
+  } finally {
+    editDialog.deviceLoading = false
+  }
+}
+
+/** 提交编辑；紧急度变化时后端会重算 SLA，详情随之刷新。 */
+async function submitEdit() {
+  const form = editDialog.form
+  if (!form.title.trim()) {
+    ElMessage.warning('请输入标题')
+    return
+  }
+  if (!form.description.trim()) {
+    ElMessage.warning('请输入问题描述')
+    return
+  }
+
+  editDialog.submitting = true
+  try {
+    const payload = {
+      title: form.title.trim(),
+      description: form.description.trim(),
+      category: form.category,
+      urgency: form.urgency,
+      version: ticket.value.version
+    }
+    if (form.deviceId) {
+      payload.deviceId = form.deviceId
+    }
+    const detail = await updateTicket(ticket.value.id, payload)
+    applyDetail(detail)
+    editDialog.visible = false
+    ElMessage.success('工单已更新')
+    await refreshEvents()
+  } catch (error) {
+    handleWriteError(error)
+  } finally {
+    editDialog.submitting = false
+  }
+}
+
 /** 提交报修人评价。 */
 async function submitRating() {
   submitting.feedback = true
@@ -507,10 +649,35 @@ async function submitRating() {
   }
 }
 
-/** 采纳或忽略一条 AI 建议。 */
-function markSuggestion(suggestion, state) {
-  suggestionState[suggestion.id] = state
-  ElMessage.success(state === 'adopted' ? '已采纳该建议（原型演示）' : '已忽略该建议（原型演示）')
+/**
+ * 采纳或忽略一条 AI 引用。
+ *
+ * <p>采纳只把引用片段填入处理记录草稿，不自动提交；忽略仅在本地折叠该条。</p>
+ *
+ * @param {object} citation 引用
+ * @param {'adopted'|'ignored'} state 处理结果
+ */
+function markSuggestion(citation, state) {
+  suggestionState[citation.chunkId] = state
+  if (state !== 'adopted') {
+    ElMessage.success('已忽略该建议')
+    return
+  }
+  const reference = `参考《${citation.title}》${citation.heading ? ` · ${citation.heading}` : ''}：${citation.snippet}`
+  draft.content = draft.content.trim() ? `${draft.content.trim()}\n${reference}` : reference
+  ElMessage.success('已采纳，内容已填入处理记录草稿')
+}
+
+/**
+ * 打开引用对应的知识文章。
+ *
+ * @param {object} citation 引用
+ */
+function openCitation(citation) {
+  if (!citation?.articleId) {
+    return
+  }
+  router.push(`/kb/${citation.articleId}`)
 }
 
 onMounted(loadTicket)
@@ -560,6 +727,7 @@ watch(
         </div>
 
         <div class="head-card__actions">
+          <el-button v-if="canEdit" plain @click="openEdit">编辑</el-button>
           <el-button
             v-for="action in availableActions"
             :key="action.key"
@@ -571,7 +739,7 @@ watch(
             {{ action.label }}
           </el-button>
           <span
-            v-if="availableActions.length === 0 && !showRatingForm"
+            v-if="availableActions.length === 0 && !showRatingForm && !canEdit"
             class="head-card__no-action"
           >
             当前状态无可用操作
@@ -765,53 +933,111 @@ watch(
             <p v-else class="text-muted">该工单暂无 SLA 数据</p>
           </section>
 
+          <section v-if="!isReporter && ticket.ai" class="sd-card side-card">
+            <header class="sd-card__header">
+              <h2 class="sd-card__title">AI 识别结果</h2>
+              <span class="ai-badge">建单时生成</span>
+            </header>
+
+            <p class="ai-answer">{{ ticket.ai.summary || '模型未返回摘要' }}</p>
+
+            <dl class="ai-meta">
+              <div>
+                <dt>分类</dt>
+                <dd>{{ CATEGORY_LABELS[ticket.ai.category] || ticket.ai.category || '—' }}</dd>
+              </div>
+              <div>
+                <dt>紧急度</dt>
+                <dd>{{ ticket.ai.urgency || '—' }}</dd>
+              </div>
+              <div v-if="ticket.ai.confidence !== null && ticket.ai.confidence !== undefined">
+                <dt>置信度</dt>
+                <dd>{{ (ticket.ai.confidence * 100).toFixed(0) }}%</dd>
+              </div>
+            </dl>
+
+            <p v-if="ticket.ai.needReview" class="ai-tip">
+              <el-icon><WarningFilled /></el-icon>
+              置信度偏低，建议人工复核分类与紧急度
+            </p>
+          </section>
+
           <section v-if="!isReporter" class="sd-card side-card">
             <header class="sd-card__header">
               <h2 class="sd-card__title">AI 知识建议</h2>
-              <span class="ai-badge"><el-icon><MagicStick /></el-icon>Top5</span>
+              <div class="ai-head">
+                <span class="ai-badge"><el-icon><MagicStick /></el-icon>知识库</span>
+                <el-button text size="small" :loading="aiLoading" @click="loadSuggestions">
+                  重新生成
+                </el-button>
+              </div>
             </header>
 
-            <p class="ai-card-tip">
-              <PrototypeBadge />
-              <span>接口 7.2 未接入，以下为原型数据</span>
-            </p>
+            <p v-if="aiLoading && !aiSuggest" class="ai-tip">正在检索知识库…</p>
 
-            <ul class="suggestions">
-              <li
-                v-for="item in visibleSuggestions"
-                :key="item.id"
-                class="suggestion"
-                :class="{ 'suggestion--adopted': suggestionState[item.id] === 'adopted' }"
-              >
-                <div class="suggestion__head">
-                  <strong class="suggestion__title">{{ item.title }}</strong>
-                  <span class="suggestion__score mono">{{ (item.similarity * 100).toFixed(0) }}%</span>
-                </div>
-                <p class="suggestion__snippet">{{ item.snippet }}</p>
-                <p class="suggestion__source">
-                  <el-icon><Link /></el-icon>{{ item.source }}
-                </p>
+            <template v-else-if="aiSuggest">
+              <p v-if="aiSuggest.noAnswer" class="ai-tip">
+                <el-icon><InfoFilled /></el-icon>
+                知识库暂无匹配内容，建议补充知识文章后重试。
+              </p>
 
-                <div v-if="suggestionState[item.id]" class="suggestion__result">
-                  {{ suggestionState[item.id] === 'adopted' ? '已采纳' : '已忽略' }}
-                </div>
-                <div v-else class="suggestion__actions">
-                  <el-button size="small" type="primary" plain @click="markSuggestion(item, 'adopted')">
-                    采纳
-                  </el-button>
-                  <el-button size="small" plain @click="markSuggestion(item, 'ignored')">忽略</el-button>
-                </div>
-              </li>
-            </ul>
+              <template v-else>
+                <p class="ai-answer">{{ aiSuggest.answer }}</p>
 
-            <el-button
-              v-if="!showAllSuggestions && aiSuggestions.length > 3"
-              text
-              class="suggestions__more"
-              @click="showAllSuggestions = true"
-            >
-              展开其余 {{ aiSuggestions.length - 3 }} 条
-            </el-button>
+                <ul class="suggestions">
+                  <li
+                    v-for="item in visibleCitations"
+                    :key="item.chunkId"
+                    class="suggestion"
+                    :class="{ 'suggestion--adopted': suggestionState[item.chunkId] === 'adopted' }"
+                  >
+                    <div class="suggestion__head">
+                      <strong class="suggestion__title">{{ item.title }}</strong>
+                      <span class="suggestion__score mono">{{ ((item.score || 0) * 100).toFixed(0) }}%</span>
+                    </div>
+                    <p class="suggestion__snippet">{{ item.snippet }}</p>
+                    <p class="suggestion__source">
+                      <el-icon><Link /></el-icon>{{ item.heading || '全文' }}
+                    </p>
+
+                    <div v-if="suggestionState[item.chunkId]" class="suggestion__result">
+                      {{ suggestionState[item.chunkId] === 'adopted' ? '已采纳' : '已忽略' }}
+                    </div>
+                    <div v-else class="suggestion__actions">
+                      <el-button size="small" type="primary" plain @click="markSuggestion(item, 'adopted')">
+                        采纳
+                      </el-button>
+                      <el-button size="small" plain @click="markSuggestion(item, 'ignored')">忽略</el-button>
+                      <el-button
+                        v-if="canOpenKb && item.articleId"
+                        size="small"
+                        text
+                        type="primary"
+                        @click="openCitation(item)"
+                      >
+                        查看原文
+                      </el-button>
+                    </div>
+                  </li>
+                </ul>
+
+                <el-button
+                  v-if="!showAllSuggestions && (aiSuggest.citations?.length || 0) > 3"
+                  text
+                  class="suggestions__more"
+                  @click="showAllSuggestions = true"
+                >
+                  展开其余 {{ aiSuggest.citations.length - 3 }} 条
+                </el-button>
+              </template>
+            </template>
+
+            <div v-else class="ai-empty">
+              <p>{{ aiError || '尚未生成建议' }}</p>
+              <el-button size="small" @click="loadSuggestions">
+                {{ aiError ? '重试' : '生成建议' }}
+              </el-button>
+            </div>
           </section>
 
           <section v-if="status === 'CLOSED'" class="sd-card side-card">
@@ -945,6 +1171,74 @@ watch(
         <el-button @click="cancelDialog.visible = false">返回</el-button>
         <el-button type="danger" :loading="cancelDialog.submitting" @click="submitCancel">
           确认取消
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 编辑工单弹窗 -->
+    <el-dialog v-model="editDialog.visible" title="编辑工单" width="560px" :close-on-click-modal="false">
+      <el-form label-position="top">
+        <el-form-item label="标题" required>
+          <el-input v-model="editDialog.form.title" maxlength="128" show-word-limit />
+        </el-form-item>
+        <el-form-item label="问题描述" required>
+          <el-input
+            v-model="editDialog.form.description"
+            type="textarea"
+            :rows="4"
+            maxlength="5000"
+            show-word-limit
+          />
+        </el-form-item>
+        <el-form-item label="故障分类">
+          <el-radio-group v-model="editDialog.form.category">
+            <el-radio-button
+              v-for="item in CATEGORY_OPTIONS"
+              :key="item.value"
+              :value="item.value"
+            >
+              {{ item.label }}
+            </el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="紧急度">
+          <el-radio-group v-model="editDialog.form.urgency">
+            <el-radio-button
+              v-for="item in URGENCY_OPTIONS"
+              :key="item.value"
+              :value="item.value"
+            >
+              {{ item.label }}
+            </el-radio-button>
+          </el-radio-group>
+          <p class="dialog-hint dialog-hint--inline">紧急度变化会按新策略重算 SLA 截止时间。</p>
+        </el-form-item>
+        <el-form-item label="设备">
+          <el-select
+            v-model="editDialog.form.deviceId"
+            clearable
+            filterable
+            :loading="editDialog.deviceLoading"
+            :disabled="!auth.canManageAssets"
+            placeholder="选择该客户名下的设备"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="item in editDialog.devices"
+              :key="item.id"
+              :label="`${item.model || '未登记型号'} / ${item.serialNo}`"
+              :value="item.id"
+            />
+          </el-select>
+          <p v-if="!auth.canManageAssets" class="dialog-hint dialog-hint--inline">
+            报修人无设备档案查询权限，设备保持原值。
+          </p>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="editDialog.visible = false">取消</el-button>
+        <el-button type="primary" :loading="editDialog.submitting" @click="submitEdit">
+          保存
         </el-button>
       </template>
     </el-dialog>
@@ -1507,14 +1801,70 @@ watch(
   color: #dc2626;
 }
 
-/* AI 卡片原型提示 */
-.ai-card-tip {
+/* AI 卡片 */
+.ai-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 12px;
-  font-size: 11px;
+}
+
+.ai-tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
   color: var(--sd-text-muted);
+}
+
+.ai-answer {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--sd-purple-soft);
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--sd-text);
+  white-space: pre-wrap;
+}
+
+.ai-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--sd-text-muted);
+}
+
+.ai-empty p {
+  margin: 0;
+}
+
+.ai-meta {
+  margin: 0 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-meta > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.ai-meta dt {
+  font-size: 12px;
+  color: var(--sd-text-muted);
+}
+
+.ai-meta dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sd-text);
 }
 
 /* 弹窗提示 */
@@ -1523,6 +1873,12 @@ watch(
   font-size: 12px;
   line-height: 1.7;
   color: var(--sd-text-secondary);
+}
+
+.dialog-hint--inline {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--sd-text-muted);
 }
 
 /* 取消原因 */

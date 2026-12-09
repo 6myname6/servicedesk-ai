@@ -11,18 +11,18 @@ export function uploadFile(file, bizType = 'TICKET') {
   const form = new FormData()
   form.append('file', file)
   form.append('bizType', bizType)
-  return http.post('/files', form, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 60000
-  })
+  // 不手动设置 Content-Type：浏览器需要自动补 multipart boundary
+  return http.post('/files', form, { timeout: 60000 })
 }
 
 /**
  * 删除附件。
  *
+ * <p>用于建单页移除已上传图片时清理文件；失败由调用方决定是否提示。</p>
+ *
  * @param {number} id 附件 ID
  * @returns {Promise<void>}
  */
 export function deleteFile(id) {
-  return http.delete(`/files/${id}`)
+  return http.delete(`/files/${id}`, { silent: true })
 }

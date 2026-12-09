@@ -4,8 +4,8 @@ Vue 3 + Vite + Pinia + Vue Router + Element Plus，对齐 `design/` 效果图与
 
 当前状态分两类：
 
-- **已接真实接口**：登录、工作台、工单列表、建单、工单详情（含时间线、处理记录、派单、状态流转、取消、评价、SLA）、客户与设备、用户管理、团队管理、SLA 策略。
-- **页面原型**：知识库、运营报表、注册、Agent 抽屉。数据仍来自 `src/mock/prototype.js`，页面统一挂「原型示例数据」徽标；工单详情页的「AI 知识建议」卡片因接口 7.2 未实现，也保留原型数据并单独标注，且与 SLA 双时钟一样仅对工程师 / 主管 / 管理员展示，报修人不可见。
+- **已接真实接口**：登录、工作台、工单列表、建单（含 AI 分类定级 7.1、附件上传与清理）、工单详情（含时间线、处理记录、编辑、派单、状态流转、取消、评价、SLA、AI 知识建议 7.2）、知识库（文章 CRUD、上传文档、重建索引）、客户与设备、用户管理、团队管理、SLA 策略、Agent 抽屉（知识库多轮问答 7.3）。
+- **页面原型**：运营报表、注册。数据仍来自 `src/mock/prototype.js`，页面挂「原型示例数据」徽标；Agent 的工具编排（7.4-7.6）后端未实现，抽屉当前只提供知识库问答。
 
 ## 1. 本地开发
 
@@ -36,27 +36,25 @@ npm run dev          # http://127.0.0.1:5173
 | 路由 | 页面 | 状态 | 数据来源 / 依赖接口 |
 | --- | --- | --- | --- |
 | `/login` | P-01 登录 | 已实现 | `POST /api/auth/login` |
-| `/register` | P-12 注册 | 原型 | 注册接口未实现，提交后跳登录并提示 |
+| `/register` | P-12 注册 | 原型 | 注册接口 1.4-1.6 未实现，提交后跳登录并提示 |
 | `/dashboard` | P-02 工作台 | 已实现 | `GET /api/dashboard`（按角色裁剪） |
 | `/tickets` | P-03 工单列表 | 已实现 | `GET /api/tickets` |
-| `/tickets/new` | P-05 建单 | 已实现 | `POST /api/tickets`、`POST /api/files` |
-| `/tickets/:id` | P-04 工单详情 | 已实现 | `GET /api/tickets/{id}`、`/events`、`/feedback`、`/assign`、`/status`、`/cancel`、`/comments`；派单选人用 `GET /api/engineers` |
-| `/kb` | P-06 知识库列表 | 原型 | K-01 / K-02 未实现 |
-| `/kb/new`、`/kb/:id` | P-07 知识文章编辑 | 原型 | 抽屉形式，路由决定开关状态 |
+| `/tickets/new` | P-05 建单 | 已实现 | `POST /api/tickets`、`POST/DELETE /api/files`、`POST /api/ai/tickets/classify` |
+| `/tickets/:id` | P-04 工单详情 | 已实现 | `GET /api/tickets/{id}`、`/events`、`/feedback`、`/assign`、`/status`、`/cancel`、`/comments`；`PUT /api/tickets/{id}`；`POST /api/ai/tickets/{id}/suggest`；派单选人用 `GET /api/engineers` |
+| `/kb` | P-06 知识库列表 | 已实现 | `GET/POST /api/kb/articles`、`/upload`、`/{id}/index` |
+| `/kb/new`、`/kb/:id` | P-07 知识文章编辑 | 已实现 | `GET/PUT/DELETE /api/kb/articles/{id}`，抽屉形式，路由决定开关状态 |
 | `/reports` | P-08 运营报表 | 原型 | R-01 / AI-04 未实现 |
 | `/admin/assets` | P-11 客户与设备 | 已实现 | `/api/admin/customers`、`/api/admin/devices` |
 | `/admin/users` | P-09 用户管理 | 已实现 | `/api/admin/users` |
 | `/admin/teams` | P-10 团队管理 | 已实现 | `/api/admin/teams` |
 | `/403` | 无权限 | 已实现 | — |
-| 全局 | C-01 Agent 抽屉 | 原型 | AI-03 未实现，写操作仅做确认演示 |
+| 全局 | C-01 Agent 抽屉 | 知识库问答已实现 | `POST /api/ai/rag/chat`（多轮会话、引用、无命中提示）；工具编排 7.4-7.6 未实现 |
 
 登录页的演示账号面板、顶栏角色菜单、路由守卫（`meta.roles`）与 401 自动回登录均已接通。
 
 ### 原型页面的交互边界
 
-- 工单详情的「AI 知识建议」卡片仍用原型数据（接口 7.2 未实现），采纳 / 忽略仅本地演示、不落库；卡片内单独挂「原型示例数据」徽标。
-- 知识库的保存、重建索引、上传在原型中为本地模拟，不落库。
-- 报表的 NL2SQL 与 Agent 对话返回固定演示结果，不调用模型。
+- 报表的指标、趋势与 NL2SQL 返回固定演示结果，不调用模型（R-01 / AI-04 未实现）。
 - 注册原型只做校验，不写入本地登录态，避免假 token 影响真实接口。
 
 ### 已知边界（不是前端可以绕过的）
@@ -64,7 +62,8 @@ npm run dev          # http://127.0.0.1:5173
 - **客户/设备下拉仅主管与管理员可用**：后端客户档案查询限定 `SUPERVISOR`/`ADMIN`，报修人与工程师建单时改为填写客户 ID（演示数据 1-30）。
 - **附件上传依赖 COS**：`storage.cos.secret-id/secret-key`（环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`）未配置时后端返回 503，页面会提示失败，但不阻塞建单。
 - **私信未实现**：RC-002 只更新了文档，代码尚未落地，详情页不显示私信入口。
-- **AI 知识建议**：接口 7.2 未实现，详情页保留原型数据并标注。
+- **Agent 工具编排未实现**：抽屉只接知识库问答（7.3），查工单 / 建单等工具（7.4-7.6）待后端补齐。
+- **导航不设「知识问答」菜单**：问答入口统一在右下角 Agent 抽屉，避免与知识库维护页混淆。
 
 ## 3. 构建
 
@@ -145,7 +144,7 @@ frontend/
 ├── src/
 │   ├── api/                    # axios 实例与各模块接口封装
 │   ├── components/             # 状态/紧急度/SLA 标签、趋势图、Agent 抽屉、原型徽标
-│   ├── mock/                   # 原型示例数据（接口就绪后删除）
+│   ├── mock/                   # 报表原型数据（R-01 未实现，其余页面均已接真实接口）
 │   ├── layouts/                # 侧边栏 + 顶栏布局
 │   ├── router/                 # 路由表与角色守卫
 │   ├── stores/                 # 登录态

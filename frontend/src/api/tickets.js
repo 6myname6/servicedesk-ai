@@ -31,6 +31,20 @@ export function getTicketDetail(id) {
 }
 
 /**
+ * 编辑工单。
+ *
+ * <p>五个业务字段均可选，不传保留原值；{@code version} 必填用于乐观锁。
+ * 报修人仅未派单前可改，主管与管理员在工单结束前可改。</p>
+ *
+ * @param {number|string} id 工单 ID
+ * @param {{title?: string, description?: string, category?: string, urgency?: string, deviceId?: number, version: number}} payload 编辑入参
+ * @returns {Promise<object>} 编辑后的工单详情
+ */
+export function updateTicket(id, payload) {
+  return http.put(`/tickets/${id}`, payload)
+}
+
+/**
  * 查询工单时间线，后端已按角色过滤内部备注。
  *
  * @param {number|string} id 工单 ID

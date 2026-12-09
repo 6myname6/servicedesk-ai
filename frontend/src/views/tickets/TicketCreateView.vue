@@ -5,9 +5,12 @@ import { ElMessage } from 'element-plus'
 
 import { createTicket } from '@/api/tickets'
 import { customerApi, deviceApi } from '@/api/admin'
-import { uploadFile } from '@/api/files'
+import { uploadFile, deleteFile } from '@/api/files'
+import { classifyTicket } from '@/api/ai'
+import { TIMEOUT_CODE } from '@/api/http'
 import { useAuthStore } from '@/stores/auth'
 import {
+  CATEGORY_LABELS,
   CATEGORY_OPTIONS,
   SLA_POLICY_PREVIEW,
   URGENCY_HINTS,
@@ -36,6 +39,13 @@ const deviceOptions = ref([])
 const attachments = ref([])
 /** el-upload 的受控文件列表，重置表单时需要一并清空。 */
 const fileList = ref([])
+
+/** AI 识别中。 */
+const aiLoading = ref(false)
+/** AI 识别结果，未识别时为 null。 */
+const aiResult = ref(null)
+/** AI 识别失败提示；非空时卡片展示错误与重试按钮。 */
+const aiError = ref('')
 
 const form = reactive({
   title: '',
@@ -165,18 +175,82 @@ async function handleUpload(options) {
 }
 
 /**
- * 移除已上传图片时同步移除待关联 URL。
+ * 移除已上传图片时同步移除待关联 URL，并调用接口删除已上传文件。
+ *
+ * <p>删除失败不阻塞用户：图片已从待关联列表移除，不会关联到工单。</p>
  *
  * @param {object} file el-upload 的文件对象
  */
-function handleRemove(file) {
+async function handleRemove(file) {
+  const target = attachments.value.find((item) => item.uid === file.uid)
   attachments.value = attachments.value.filter((item) => item.uid !== file.uid)
+  if (target?.id) {
+    try {
+      await deleteFile(target.id)
+    } catch {
+      // 文件删除失败不影响建单，仅留下一个未被引用的附件
+    }
+  }
 }
 
 /** 超出数量上限时的提示。 */
 function handleExceed() {
   ElMessage.warning(`最多上传 ${MAX_ATTACHMENTS} 张图片`)
 }
+
+/**
+ * 调用 AI 分类定级摘要（接口 7.1）。
+ *
+ * <p>AI 失败不阻塞建单：失败只在卡片内展示原因并给出重试入口，
+ * 表单保留用户手选的分类与紧急度。</p>
+ */
+async function runClassify() {
+  const title = form.title.trim()
+  const description = form.description.trim()
+  if (!title || !description) {
+    ElMessage.warning('请先填写标题与描述，再进行 AI 识别')
+    return
+  }
+  if (aiLoading.value) {
+    return
+  }
+  aiLoading.value = true
+  aiError.value = ''
+  try {
+    aiResult.value = await classifyTicket({
+      title,
+      description,
+      imageUrls: attachments.value.map((item) => item.fileUrl),
+      ...(form.deviceId ? { deviceId: form.deviceId } : {})
+    })
+  } catch (error) {
+    aiResult.value = null
+    aiError.value =
+      error?.code === TIMEOUT_CODE
+        ? 'AI 响应超时，模型可能正忙，请重试'
+        : error?.code === 503
+          ? 'AI 服务暂不可用，请稍后重试'
+          : 'AI 识别失败，请重试'
+  } finally {
+    aiLoading.value = false
+  }
+}
+
+/** 把 AI 结果应用到表单；用户可以继续修改，不做强制覆盖。 */
+function applyAiResult() {
+  if (!aiResult.value) {
+    return
+  }
+  form.category = aiResult.value.category || form.category
+  form.urgency = aiResult.value.urgency || form.urgency
+  ElMessage.success('已应用到表单，可按实际情况调整')
+}
+
+// 标题或描述变更后旧结果不再可信，直接清空，避免误导用户
+watch([() => form.title, () => form.description], () => {
+  aiResult.value = null
+  aiError.value = ''
+})
 
 /** 提交建单。 */
 async function submit() {
@@ -395,12 +469,50 @@ onMounted(() => {
         <section class="sd-card side-card">
           <div class="sd-card__header">
             <h2 class="sd-card__title">AI 摘要</h2>
-            <span class="side-card__badge">接口未接入</span>
+            <span v-if="aiResult" class="side-card__badge side-card__badge--done">
+              置信度 {{ (aiResult.confidence * 100).toFixed(0) }}%
+            </span>
           </div>
-          <p class="side-card__placeholder">功能实现中ing，敬请期待~</p>
-          <p class="side-card__desc">
-            AI 分类定级（AI-01）尚未接入。当前提交后直接使用你选择的分类与紧急度落库，不阻塞建单。
-          </p>
+
+          <template v-if="aiResult">
+            <p class="ai-summary__text">{{ aiResult.summary || '模型未返回摘要' }}</p>
+            <dl class="ai-summary__meta">
+              <div>
+                <dt>分类</dt>
+                <dd>{{ CATEGORY_LABELS[aiResult.category] || aiResult.category || '—' }}</dd>
+              </div>
+              <div>
+                <dt>紧急度</dt>
+                <dd>{{ aiResult.urgency || '—' }}</dd>
+              </div>
+              <div v-if="aiResult.deviceModel">
+                <dt>设备型号</dt>
+                <dd>{{ aiResult.deviceModel }}</dd>
+              </div>
+            </dl>
+            <p v-if="aiResult.reason" class="ai-summary__reason">{{ aiResult.reason }}</p>
+            <p v-if="aiResult.needReview" class="ai-summary__warn">
+              <el-icon><WarningFilled /></el-icon>
+              置信度偏低，请人工确认分类与紧急度
+            </p>
+            <div class="ai-summary__actions">
+              <el-button size="small" :loading="aiLoading" @click="runClassify">重新识别</el-button>
+              <el-button size="small" type="primary" @click="applyAiResult">应用到表单</el-button>
+            </div>
+          </template>
+
+          <template v-else>
+            <p v-if="aiError" class="ai-summary__warn">
+              <el-icon><WarningFilled /></el-icon>
+              {{ aiError }}
+            </p>
+            <p v-else class="side-card__desc">
+              根据标题、描述与现场图片识别故障分类、紧急度与设备型号，结果可修改；AI 失败不影响建单。
+            </p>
+            <el-button class="side-card__agent" :loading="aiLoading" @click="runClassify">
+              {{ aiLoading ? '识别中…' : aiError ? '重试' : 'AI 识别分类与紧急度' }}
+            </el-button>
+          </template>
         </section>
 
         <section class="sd-card side-card">
@@ -596,10 +708,68 @@ onMounted(() => {
   font-size: 10.5px;
 }
 
-.side-card__placeholder {
-  margin: 4px 0 8px;
+.side-card__badge--done {
+  background: var(--sd-green-soft);
+  color: var(--sd-green);
+}
+
+/* AI 摘要结果 */
+.ai-summary__text {
+  margin: 4px 0 0;
   font-size: 13px;
-  color: var(--sd-primary);
+  line-height: 1.7;
+  color: var(--sd-text);
+}
+
+.ai-summary__meta {
+  margin: 12px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ai-summary__meta > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.ai-summary__meta dt {
+  font-size: 12px;
+  color: var(--sd-text-muted);
+}
+
+.ai-summary__meta dd {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sd-text);
+}
+
+.ai-summary__reason {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f7f9fc;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--sd-text-secondary);
+}
+
+.ai-summary__warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 0;
+  font-size: 11.5px;
+  color: var(--sd-orange);
+}
+
+.ai-summary__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
 }
 
 .side-card__desc {
