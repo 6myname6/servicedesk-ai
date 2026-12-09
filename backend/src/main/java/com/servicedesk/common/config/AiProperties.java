@@ -41,7 +41,7 @@ public record AiProperties(
    * @param apiKey      API Key，生产环境用环境变量注入，禁止写进仓库
    * @param model       模型名，默认 qwen-plus
    * @param temperature 采样温度，分类场景取低值保证稳定
-   * @param timeout     模型级读超时，取各场景最大值（30s），场景级超时由调用层控制
+   * @param timeout     模型级读超时，与场景超时统一为一分钟，避免底层先于场景层超时
    * @param maxRetries  自动重试次数，默认 0，重试策略统一放在调用层，避免超时被放大
    * @param logRequests 是否打印请求体，默认 false，避免 prompt 与业务数据进日志
    */
@@ -98,17 +98,17 @@ public record AiProperties(
   }
 
   /**
-   * 业务场景超时，单位由 yml 的 {@code 8s} 这类写法给出。
+   * 业务场景超时，单位由 yml 的 {@code 60s} 这类写法给出。
    *
    * <p>
-   * 问答（RAG）单独一档：多轮问答的模型输出比单次推荐长，复用 {@code suggest} 的 10 秒
-   * 会在正常回答时被频繁掐断。
+   * 当前四个场景统一为一分钟：多轮问答与带图分类偶发几十秒，分档过细会让正常回答被误判超时。
+   * 字段按场景拆开，后续需要收紧或放宽时只改配置，不动调用层。
    * </p>
    *
-   * @param classify  分类 8s
-   * @param suggest   知识推荐 10s
-   * @param rag       知识库问答 25s
-   * @param agentStep Agent 单步 30s
+   * @param classify  分类 60s
+   * @param suggest   知识推荐 60s
+   * @param rag       知识库问答 60s
+   * @param agentStep Agent 单步 60s
    */
   public record Timeout(Duration classify, Duration suggest, Duration rag, Duration agentStep) {
   }

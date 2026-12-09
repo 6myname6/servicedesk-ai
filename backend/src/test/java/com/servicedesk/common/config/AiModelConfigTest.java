@@ -47,15 +47,15 @@ class AiModelConfigTest {
     assertThat(properties.chat().baseUrl()).isNotBlank();
     assertThat(properties.chat().model()).isEqualTo("qwen-plus");
     assertThat(properties.chat().temperature()).isEqualTo(0.2);
-    assertThat(properties.chat().timeout()).isEqualTo(Duration.ofSeconds(30));
+    assertThat(properties.chat().timeout()).isEqualTo(Duration.ofSeconds(60));
     assertThat(properties.vision().model()).isEqualTo("qwen-vl-plus");
     assertThat(properties.embedding().model()).isEqualTo("text-embedding-v4");
     assertThat(properties.embedding().dimensions()).isEqualTo(1024);
     assertThat(properties.embedding().batchSize()).isEqualTo(10);
-    assertThat(properties.timeout().classify()).isEqualTo(Duration.ofSeconds(8));
-    assertThat(properties.timeout().suggest()).isEqualTo(Duration.ofSeconds(10));
-    assertThat(properties.timeout().rag()).isEqualTo(Duration.ofSeconds(25));
-    assertThat(properties.timeout().agentStep()).isEqualTo(Duration.ofSeconds(30));
+    assertThat(properties.timeout().classify()).isEqualTo(Duration.ofSeconds(60));
+    assertThat(properties.timeout().suggest()).isEqualTo(Duration.ofSeconds(60));
+    assertThat(properties.timeout().rag()).isEqualTo(Duration.ofSeconds(60));
+    assertThat(properties.timeout().agentStep()).isEqualTo(Duration.ofSeconds(60));
     assertThat(properties.classify().confidenceThreshold()).isEqualTo(0.65);
 
     assertThat(chatModel).isNotNull();

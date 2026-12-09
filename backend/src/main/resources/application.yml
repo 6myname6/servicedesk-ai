@@ -104,8 +104,8 @@ ai:
     model: ${AI_CHAT_MODEL:qwen-plus}
     # 分类、摘要需要稳定输出，温度取低值
     temperature: 0.2
-    # 模型级读超时取场景最大值，场景级 8s/10s 由调用层控制
-    timeout: 30s
+    # 模型级读超时与场景超时统一一分钟，避免底层先于场景层超时
+    timeout: 60s
     # 重试统一放调用层，关闭模型自带重试，避免一次超时被放大
     max-retries: 0
     # 默认关闭请求日志，防止 prompt 与业务数据进日志
@@ -114,24 +114,24 @@ ai:
     # imageUrls 非空时使用，连接与 Key 复用 chat
     model: ${AI_VISION_MODEL:qwen-vl-plus}
     temperature: 0.2
-    timeout: 30s
+    timeout: 60s
   embedding:
     base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     api-key: ${DASHSCOPE_API_KEY:}
     model: ${AI_EMBEDDING_MODEL:text-embedding-v4}
     # 与 kb_chunk.embedding vector(1024) 绑定，改动必须整库重算
     dimensions: 1024
-    timeout: 30s
+    timeout: 60s
     max-retries: 0
     # text-embedding-v4 单次最多 10 条
     batch-size: 10
     log-requests: false
   timeout:
-    classify: 8s
-    suggest: 10s
-    # 多轮问答输出比单次推荐长，单独一档，避免正常回答被 10 秒掐断
-    rag: 25s
-    agent-step: 30s
+    # 各场景统一一分钟；字段保留，便于后续按场景再分档
+    classify: 60s
+    suggest: 60s
+    rag: 60s
+    agent-step: 60s
   classify:
     # 低于该置信度返回 needReview=true，不阻断建单
     confidence-threshold: 0.65

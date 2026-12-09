@@ -254,7 +254,7 @@ public class AiGatewayImpl implements AiGateway {
         Duration timeOut = switch (context.scene()) {
             case CLASSIFY -> timeout.classify();
             case SUGGEST, EMBEDDING -> timeout.suggest();
-            // 问答输出比单次推荐长，单独一档，避免正常回答被 10 秒掐断
+            // 问答保留独立字段，当前与其余场景同为 60s，后续可单独调整
             case RAG -> timeout.rag();
             // NL2SQL / SUMMARY 本期不接入网关，取最大档，避免误配后立刻超时
             case AGENT, NL2SQL, SUMMARY -> timeout.agentStep();

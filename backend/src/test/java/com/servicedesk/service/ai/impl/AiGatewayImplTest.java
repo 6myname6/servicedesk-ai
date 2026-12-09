@@ -320,7 +320,7 @@ class AiGatewayImplTest {
      * @return AI 配置
      */
     private AiProperties properties(String apiKey) {
-        return properties(apiKey, Duration.ofSeconds(25));
+        return properties(apiKey, Duration.ofSeconds(60));
     }
 
     /**
@@ -339,8 +339,8 @@ class AiGatewayImplTest {
                 new AiProperties.Embedding(baseUrl, apiKey, "text-embedding-v4", 1024,
                         Duration.ofSeconds(30), 0, 10, false),
                 new AiProperties.Rag(20, 0.65),
-                new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(10), ragTimeout,
-                        Duration.ofSeconds(30)),
+                new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(60), ragTimeout,
+                        Duration.ofSeconds(60)),
                 new AiProperties.Classify(0.65));
     }
 
