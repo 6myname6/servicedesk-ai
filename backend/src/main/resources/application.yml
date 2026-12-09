@@ -129,6 +129,8 @@ ai:
   timeout:
     classify: 8s
     suggest: 10s
+    # 多轮问答输出比单次推荐长，单独一档，避免正常回答被 10 秒掐断
+    rag: 25s
     agent-step: 30s
   classify:
     # 低于该置信度返回 needReview=true，不阻断建单

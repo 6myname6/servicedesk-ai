@@ -54,6 +54,7 @@ class AiModelConfigTest {
     assertThat(properties.embedding().batchSize()).isEqualTo(10);
     assertThat(properties.timeout().classify()).isEqualTo(Duration.ofSeconds(8));
     assertThat(properties.timeout().suggest()).isEqualTo(Duration.ofSeconds(10));
+    assertThat(properties.timeout().rag()).isEqualTo(Duration.ofSeconds(25));
     assertThat(properties.timeout().agentStep()).isEqualTo(Duration.ofSeconds(30));
     assertThat(properties.classify().confidenceThreshold()).isEqualTo(0.65);
 

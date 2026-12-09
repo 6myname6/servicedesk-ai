@@ -102,7 +102,8 @@ class AiClassifyServiceImplTest {
         new AiProperties.Embedding("http://localhost:1", "key", "text-embedding-v4", 1024,
             Duration.ofSeconds(30), 0, 10, false),
         new AiProperties.Rag(20, 0.65),
-        new AiProperties.Timeout(Duration.ofSeconds(8), Duration.ofSeconds(10), Duration.ofSeconds(30)),
+        new AiProperties.Timeout(Duration.ofSeconds(8), Duration.ofSeconds(10), Duration.ofSeconds(25),
+            Duration.ofSeconds(30)),
         new AiProperties.Classify(0.65));
 
     service = new AiClassifyServiceImpl(aiGateway, properties, deviceMapper, promptLoader,

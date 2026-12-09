@@ -100,11 +100,17 @@ public record AiProperties(
   /**
    * 业务场景超时，单位由 yml 的 {@code 8s} 这类写法给出。
    *
+   * <p>
+   * 问答（RAG）单独一档：多轮问答的模型输出比单次推荐长，复用 {@code suggest} 的 10 秒
+   * 会在正常回答时被频繁掐断。
+   * </p>
+   *
    * @param classify  分类 8s
    * @param suggest   知识推荐 10s
+   * @param rag       知识库问答 25s
    * @param agentStep Agent 单步 30s
    */
-  public record Timeout(Duration classify, Duration suggest, Duration agentStep) {
+  public record Timeout(Duration classify, Duration suggest, Duration rag, Duration agentStep) {
   }
 
   /**

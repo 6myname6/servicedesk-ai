@@ -211,6 +211,28 @@ class AiGatewayImplTest {
     }
 
     /**
+     * 问答必须走独立的 rag 超时档：suggest 档仍为 10 秒，超过 rag 时限也要立即 503。
+     */
+    @Test
+    @DisplayName("问答超时：按独立 rag 档截断，不复用 suggest 档")
+    void shouldTimeoutByRagLimit() {
+        AiGatewayImpl ragGateway = new AiGatewayImpl(properties("test-key", Duration.ofMillis(100)),
+                chatModel, embeddingModel, llmCallRecorder, executor, imageUrlGuard);
+        AiCallContext ragContext = new AiCallContext(AiScene.RAG, 1L, "trace-rag-001");
+        when(chatModel.chat(any(ChatRequest.class))).thenAnswer(invocation -> {
+            Thread.sleep(2_000L);
+            return response("迟到的答案", 10, 5);
+        });
+
+        assertThatThrownBy(() -> ragGateway.chat(ragContext, "你是知识库问答助手", "P1 响应时限是多少"))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(503);
+                    assertThat(e.getMessage()).contains("超时");
+                });
+        verify(llmCallRecorder).recordFailure(eq(ragContext), eq("qwen-plus"), anyLong(), contains("超时"));
+    }
+
+    /**
      * 上游异常（如 429、连接重置）不能把原始异常透给前端，统一翻成 503 可读文案。
      */
     @Test
@@ -298,6 +320,17 @@ class AiGatewayImplTest {
      * @return AI 配置
      */
     private AiProperties properties(String apiKey) {
+        return properties(apiKey, Duration.ofSeconds(25));
+    }
+
+    /**
+     * 构造一份 AI 配置，允许覆盖问答超时档。
+     *
+     * @param apiKey     API Key，空串表示未配置
+     * @param ragTimeout 问答场景超时
+     * @return AI 配置
+     */
+    private AiProperties properties(String apiKey, Duration ragTimeout) {
         String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
         return new AiProperties(
                 new AiProperties.Chat(baseUrl, apiKey, "qwen-plus", 0.2,
@@ -306,7 +339,8 @@ class AiGatewayImplTest {
                 new AiProperties.Embedding(baseUrl, apiKey, "text-embedding-v4", 1024,
                         Duration.ofSeconds(30), 0, 10, false),
                 new AiProperties.Rag(20, 0.65),
-                new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(10), Duration.ofSeconds(30)),
+                new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(10), ragTimeout,
+                        Duration.ofSeconds(30)),
                 new AiProperties.Classify(0.65));
     }
 
