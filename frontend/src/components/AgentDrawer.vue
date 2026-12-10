@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 
 import { ragChat } from '@/api/ai'
 import { TIMEOUT_CODE } from '@/api/http'
+import RobotAvatar from '@/components/RobotAvatar.vue'
 import { formatShortDateTime } from '@/utils/format'
 
 /** 快捷提问，仅在会话为空时展示。 */
@@ -28,8 +29,8 @@ const draft = ref('')
 /** 回答中，禁止重复发送。 */
 const sending = ref(false)
 
-/** 会话消息；assistant 消息可带引用。 */
-const messages = ref([{ id: 0, role: 'assistant', content: WELCOME, citations: [], at: new Date() }])
+/** 会话消息；assistant 消息可带引用，citesOpen 控制引用是否展开。 */
+const messages = ref([{ id: 0, role: 'assistant', content: WELCOME, citations: [], citesOpen: false, at: new Date() }])
 
 /** 会话 ID：首轮由服务端生成，后续追问原样回传。 */
 const conversationId = ref('')
@@ -62,7 +63,19 @@ async function scrollToBottom() {
  */
 function pushMessage(role, content, citations = [], retryQuestion = '') {
   messageId += 1
-  messages.value.push({ id: messageId, role, content, citations, retryQuestion, at: new Date() })
+  messages.value.push({ id: messageId, role, content, citations, citesOpen: false, retryQuestion, at: new Date() })
+}
+
+/**
+ * 展开或收起某条消息的知识库引用。
+ *
+ * <p>默认折叠：引用通常有 3-5 条，全部铺开会挤占对话框高度；
+ * 折叠标题保留条数，用户需要核对依据时再点开。</p>
+ *
+ * @param {object} message 助手消息
+ */
+function toggleCitations(message) {
+  message.citesOpen = !message.citesOpen
 }
 
 /**
@@ -159,7 +172,7 @@ function retry(message) {
 function newConversation() {
   conversationId.value = ''
   messageId = 0
-  messages.value = [{ id: 0, role: 'assistant', content: WELCOME, citations: [], at: new Date() }]
+  messages.value = [{ id: 0, role: 'assistant', content: WELCOME, citations: [], citesOpen: false, at: new Date() }]
   draft.value = ''
   ElMessage.success('已开启新会话')
 }
@@ -187,7 +200,7 @@ function handleEnter(event) {
 <template>
   <div class="agent">
     <button type="button" class="agent__fab" title="打开 AI 坐席" @click="open">
-      <el-icon><ChatDotRound /></el-icon>
+      <RobotAvatar :size="26" />
       <span class="agent__fab-dot"></span>
     </button>
 
@@ -201,7 +214,7 @@ function handleEnter(event) {
       <div class="agent__panel">
         <header class="agent__head">
           <span class="agent__avatar">
-            <el-icon><MagicStick /></el-icon>
+            <RobotAvatar :size="20" />
           </span>
           <div class="agent__head-text">
             <strong>AI 坐席</strong>
@@ -219,21 +232,33 @@ function handleEnter(event) {
         <div ref="bodyRef" class="agent__body">
           <div v-for="message in messages" :key="message.id" class="msg" :class="`msg--${message.role}`">
             <span v-if="message.role === 'assistant'" class="msg__avatar">
-              <el-icon><MagicStick /></el-icon>
+              <RobotAvatar :size="15" />
             </span>
             <div class="msg__main">
               <p class="msg__bubble">{{ message.content }}</p>
 
-              <!-- 引用：全部来自检索结果，无命中时为空 -->
+              <!-- 引用：全部来自检索结果，无命中时为空；默认折叠，点击标题展开 -->
               <div v-if="message.citations?.length" class="cites">
-                <span class="cites__label">知识库引用 {{ message.citations.length }} 条</span>
-                <div v-for="item in message.citations" :key="item.chunkId" class="cite">
-                  <div class="cite__head">
-                    <strong class="cite__title">{{ item.title }}</strong>
-                    <span class="cite__score mono">{{ ((item.score || 0) * 100).toFixed(0) }}%</span>
+                <button
+                  type="button"
+                  class="cites__toggle"
+                  :aria-expanded="message.citesOpen"
+                  @click="toggleCitations(message)"
+                >
+                  <el-icon class="cites__caret" :class="{ 'is-open': message.citesOpen }">
+                    <ArrowRight />
+                  </el-icon>
+                  <span>知识库引用 {{ message.citations.length }} 条</span>
+                </button>
+                <div v-show="message.citesOpen" class="cites__list">
+                  <div v-for="item in message.citations" :key="item.chunkId" class="cite">
+                    <div class="cite__head">
+                      <strong class="cite__title">{{ item.title }}</strong>
+                      <span class="cite__score mono">{{ ((item.score || 0) * 100).toFixed(0) }}%</span>
+                    </div>
+                    <p v-if="item.heading" class="cite__heading">{{ item.heading }}</p>
+                    <p class="cite__snippet">{{ item.snippet }}</p>
                   </div>
-                  <p v-if="item.heading" class="cite__heading">{{ item.heading }}</p>
-                  <p class="cite__snippet">{{ item.snippet }}</p>
                 </div>
               </div>
 
@@ -254,7 +279,7 @@ function handleEnter(event) {
           </div>
 
           <div v-if="sending" class="msg msg--assistant">
-            <span class="msg__avatar"><el-icon><MagicStick /></el-icon></span>
+            <span class="msg__avatar"><RobotAvatar :size="15" /></span>
             <div class="msg__main">
               <p class="msg__bubble msg__bubble--typing">
                 <i></i><i></i><i></i>
@@ -476,9 +501,41 @@ function handleEnter(event) {
   margin-top: 8px;
 }
 
-.cites__label {
-  font-size: 10px;
+.cites__toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px 3px 7px;
+  border: 1px solid #e3ebf6;
+  border-radius: 999px;
+  background: #f7fafd;
   color: var(--sd-text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.cites__toggle:hover {
+  color: var(--sd-primary);
+  border-color: var(--sd-primary);
+  background: #fff;
+}
+
+.cites__caret {
+  font-size: 10px;
+  transition: transform 0.18s ease;
+}
+
+.cites__caret.is-open {
+  transform: rotate(90deg);
+}
+
+.cites__list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .cite {
