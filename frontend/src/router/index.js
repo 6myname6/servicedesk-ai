@@ -40,6 +40,12 @@ const routes = [
         meta: { title: '个人中心' }
       },
       {
+        path: 'messages',
+        name: 'messages',
+        component: () => import('@/views/MessagesView.vue'),
+        meta: { title: '消息中心' }
+      },
+      {
         path: 'tickets',
         name: 'tickets',
         component: () => import('@/views/tickets/TicketListView.vue'),

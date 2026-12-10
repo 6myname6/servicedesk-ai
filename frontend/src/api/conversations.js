@@ -1,0 +1,87 @@
+import http from './http'
+
+/**
+ * 私信接口，对应接口文档 3.5、3.6、3.8 - 3.12（F-06 / F-07）。
+ *
+ * <p>工单私信（`/tickets/{id}/messages`）与会话入口（`/conversations`）共用
+ * 同一套消息结构；权限、只读与关系白名单全部由后端判定，前端只按只读标记
+ * 与参与方身份隐藏入口。</p>
+ */
+export const conversationApi = {
+  /**
+   * 分页查询当前用户参与的会话，按最后消息时间倒序。
+   *
+   * @param {{page?: number, size?: number}} params 分页参数
+   * @param {object} [config] 额外的 axios 配置，例如轮询时传 `{ silent: true }`
+   * @returns {Promise<{records: object[], total: number, curPage: number, pageSize: number, pages: number}>} 会话分页
+   */
+  page(params, config = {}) {
+    return http.get('/conversations', { params, ...config })
+  },
+
+  /**
+   * 分页查询会话消息，后端按时间倒序返回，前端翻转后正序展示。
+   *
+   * @param {number} id 会话 ID
+   * @param {{page?: number, size?: number}} params 分页参数
+   * @param {object} [config] 额外的 axios 配置
+   * @returns {Promise<{records: object[], total: number, curPage: number, pageSize: number, pages: number}>} 消息分页
+   */
+  pageMessages(id, params, config = {}) {
+    return http.get(`/conversations/${id}/messages`, { params, ...config })
+  },
+
+  /**
+   * 向会话发送文本或图片消息。
+   *
+   * @param {number} id 会话 ID
+   * @param {{type: string, content?: string, imageUrl?: string}} payload 发送入参
+   * @returns {Promise<object>} 已落库的消息，见接口文档附录 A.21
+   */
+  sendMessage(id, payload) {
+    return http.post(`/conversations/${id}/messages`, payload)
+  },
+
+  /**
+   * 查询可联系人，范围由后端按关系白名单裁剪。
+   *
+   * @param {object} [config] 额外的 axios 配置
+   * @returns {Promise<object[]>} 可联系人列表，见接口文档附录 A.24
+   */
+  contacts(config = {}) {
+    return http.get('/conversations/contacts', config)
+  },
+
+  /**
+   * 发起或获取组织直聊，同一对用户命中已有会话时直接返回。
+   *
+   * @param {number} targetUserId 对方用户 ID
+   * @returns {Promise<object>} 会话视图，见接口文档附录 A.23
+   */
+  startDirect(targetUserId) {
+    return http.post('/conversations/direct', { targetUserId })
+  },
+
+  /**
+   * 通过工单入口分页查询私信。
+   *
+   * @param {number} ticketId 工单 ID
+   * @param {{page?: number, size?: number}} params 分页参数
+   * @param {object} [config] 额外的 axios 配置
+   * @returns {Promise<{records: object[], total: number, curPage: number, pageSize: number, pages: number}>} 消息分页
+   */
+  pageTicketMessages(ticketId, params, config = {}) {
+    return http.get(`/tickets/${ticketId}/messages`, { params, ...config })
+  },
+
+  /**
+   * 通过工单入口发送私信，首次发送时后端懒创建会话。
+   *
+   * @param {number} ticketId 工单 ID
+   * @param {{type: string, content?: string, imageUrl?: string}} payload 发送入参
+   * @returns {Promise<object>} 已落库的消息
+   */
+  sendTicketMessage(ticketId, payload) {
+    return http.post(`/tickets/${ticketId}/messages`, payload)
+  }
+}

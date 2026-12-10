@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import StatusTag from '@/components/StatusTag.vue'
+import TicketMessageDrawer from '@/components/TicketMessageDrawer.vue'
 import UrgencyTag from '@/components/UrgencyTag.vue'
 import {
   addTicketComment,
@@ -154,6 +155,9 @@ const transitionDialog = reactive({
 /** 取消工单弹窗。 */
 const cancelDialog = reactive({ visible: false, preset: '', custom: '', submitting: false })
 
+/** 私信抽屉显隐。 */
+const messageVisible = ref(false)
+
 /**
  * 编辑工单弹窗。
  *
@@ -251,6 +255,20 @@ const availableActions = computed(() =>
 
 /** 是否显示处理记录输入框。 */
 const canComment = computed(() => !isTerminal.value)
+
+/**
+ * 是否显示私信入口。
+ *
+ * <p>仅本单报修人与当前接单工程师可见；主管、管理员即使能看工单也不展示，
+ * 与后端「会话参与方才能读写」一致（开发文档 7.23.4）。未派单时没有对话对象，隐藏入口。</p>
+ */
+const canMessage = computed(() => {
+  if (!ticket.value?.assignee) {
+    return false
+  }
+  const selfId = auth.user?.id
+  return selfId === ticket.value.reporter?.id || selfId === ticket.value.assignee?.id
+})
 
 /** 是否显示「内部备注」开关。 */
 const canWriteInternal = computed(() => INTERNAL_ROLES.includes(auth.role))
@@ -727,6 +745,10 @@ watch(
         </div>
 
         <div class="head-card__actions">
+          <el-button v-if="canMessage" plain @click="messageVisible = true">
+            <el-icon><ChatDotRound /></el-icon>
+            <span>私信</span>
+          </el-button>
           <el-button v-if="canEdit" plain @click="openEdit">编辑</el-button>
           <el-button
             v-for="action in availableActions"
@@ -739,7 +761,7 @@ watch(
             {{ action.label }}
           </el-button>
           <span
-            v-if="availableActions.length === 0 && !showRatingForm && !canEdit"
+            v-if="availableActions.length === 0 && !showRatingForm && !canEdit && !canMessage"
             class="head-card__no-action"
           >
             当前状态无可用操作
@@ -1242,6 +1264,9 @@ watch(
         </el-button>
       </template>
     </el-dialog>
+
+    <!-- 工单私信抽屉：仅本单报修人与当前接单工程师可打开 -->
+    <TicketMessageDrawer v-model="messageVisible" :ticket="ticket" />
   </div>
 </template>
 

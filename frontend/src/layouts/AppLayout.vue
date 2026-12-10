@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 const MENUS = [
   { label: '工作台', path: '/dashboard', icon: 'Odometer', match: ['/dashboard'] },
   { label: '工单管理', path: '/tickets', icon: 'Tickets', match: ['/tickets'] },
+  { label: '消息', path: '/messages', icon: 'ChatDotRound', match: ['/messages'] },
   {
     label: '知识库',
     path: '/kb',

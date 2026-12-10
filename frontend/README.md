@@ -40,7 +40,8 @@ npm run dev          # http://127.0.0.1:5173
 | `/dashboard` | P-02 工作台 | 已实现 | `GET /api/dashboard`（按角色裁剪） |
 | `/tickets` | P-03 工单列表 | 已实现 | `GET /api/tickets` |
 | `/tickets/new` | P-05 建单 | 已实现 | `POST /api/tickets`、`POST/DELETE /api/files`、`POST /api/ai/tickets/classify` |
-| `/tickets/:id` | P-04 工单详情 | 已实现 | `GET /api/tickets/{id}`、`/events`、`/feedback`、`/assign`、`/status`、`/cancel`、`/comments`；`PUT /api/tickets/{id}`；`POST /api/ai/tickets/{id}/suggest`；派单选人用 `GET /api/engineers` |
+| `/tickets/:id` | P-04 工单详情 | 已实现 | `GET /api/tickets/{id}`、`/events`、`/feedback`、`/assign`、`/status`、`/cancel`、`/comments`、`/messages`；`PUT /api/tickets/{id}`；`POST /api/ai/tickets/{id}/suggest`；派单选人用 `GET /api/engineers` |
+| `/messages` | P-15 消息中心 | 已实现 | `GET /api/conversations`、`/contacts`、`/{id}/messages`；`POST /api/conversations/{id}/messages`、`/direct`；`POST /api/tickets/{id}/messages` |
 | `/kb` | P-06 知识库列表 | 已实现 | `GET/POST /api/kb/articles`、`/upload`、`/{id}/index` |
 | `/kb/new`、`/kb/:id` | P-07 知识文章编辑 | 已实现 | `GET/PUT/DELETE /api/kb/articles/{id}`，抽屉形式，路由决定开关状态 |
 | `/reports` | P-08 运营报表 | 原型 | R-01 / AI-04 未实现 |
@@ -61,7 +62,7 @@ npm run dev          # http://127.0.0.1:5173
 
 - **客户/设备下拉仅主管与管理员可用**：后端客户档案查询限定 `SUPERVISOR`/`ADMIN`，报修人与工程师建单时改为填写客户 ID（演示数据 1-30）。
 - **附件上传依赖 COS**：`storage.cos.secret-id/secret-key`（环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`）未配置时后端返回 503，页面会提示失败，但不阻塞建单。
-- **私信未实现**：RC-002 只更新了文档，代码尚未落地，详情页不显示私信入口。
+- **私信无未读与实时推送**：消息中心与会话窗口按 15 秒轮询拉取，本期不做未读计数、已读回执与撤回；工单私信入口仅本单报修人与当前接单工程师可见，主管与管理员不显示。
 - **Agent 工具编排未实现**：抽屉只接知识库问答（7.3），查工单 / 建单等工具（7.4-7.6）待后端补齐。
 - **导航不设「知识问答」菜单**：问答入口统一在右下角 Agent 抽屉，避免与知识库维护页混淆。
 
