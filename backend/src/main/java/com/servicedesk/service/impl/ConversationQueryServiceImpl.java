@@ -130,7 +130,9 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
                 item,
                 currentUserId,
                 peers.get(peerIdOf(item, currentUserId)),
-                tickets.get(item.getTicketId()),
+                // DIRECT 会话没有工单：ticketIds 为空时 loadTickets 返回 Map.of()，
+                // 对 null 键调 get 会直接抛 NPE，必须先判断 ticketId
+                item.getTicketId() == null ? null : tickets.get(item.getTicketId()),
                 facts.get(item.getId()),
                 lastMessages.get(item.getId())));
     }

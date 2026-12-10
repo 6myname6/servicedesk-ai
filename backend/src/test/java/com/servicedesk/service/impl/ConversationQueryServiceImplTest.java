@@ -215,6 +215,38 @@ class ConversationQueryServiceImplTest {
   }
 
   @Test
+  @DisplayName("会话列表：只有直聊会话时按 null 工单安全装配")
+  void shouldAssembleDirectConversationWithoutTicket() {
+    Conversation conversation = buildConversation();
+    conversation.setType(ConversationType.DIRECT.name());
+    conversation.setTicketId(null);
+    conversation.setTicketAssigneeId(null);
+    Page<Conversation> page = new Page<>(1, 20);
+    page.setRecords(List.of(conversation));
+    page.setTotal(1);
+    ConversationFacts facts = new ConversationFacts(ConversationType.DIRECT, OPERATOR_ID, PEER_ID,
+        null, null, null, true, true);
+    ConversationMessage last = buildLastMessage();
+    SysUser peer = buildUser(PEER_ID, "王主管", "SUPERVISOR");
+
+    when(conversationMapper.selectPage(any(), any())).thenReturn(page);
+    when(factsLoader.loadAll(List.of(conversation))).thenReturn(Map.of(CONVERSATION_ID, facts));
+    when(messageMapper.selectLastByConversationIds(List.of(CONVERSATION_ID)))
+        .thenReturn(List.of(last));
+    when(sysUserMapper.selectByIds(any())).thenReturn(List.of(peer));
+
+    PageResult<ConversationVO> result = service.pageConversations(conversationQuery());
+
+    assertThat(result.getRecords()).hasSize(1);
+    ConversationVO vo = result.getRecords().get(0);
+    assertThat(vo.getType()).isEqualTo(ConversationType.DIRECT.name());
+    assertThat(vo.getTicketId()).isNull();
+    assertThat(vo.getTicketNo()).isNull();
+    assertThat(vo.getPeerName()).isEqualTo("王主管");
+    verifyNoInteractions(ticketMapper);
+  }
+
+  @Test
   @DisplayName("可联系人：报修人看到未终结工单的接单工程师")
   void shouldListTicketContactForReporter() {
     Ticket ticket = buildTicket(TicketStatus.IN_PROGRESS, OPERATOR_ID, PEER_ID);
