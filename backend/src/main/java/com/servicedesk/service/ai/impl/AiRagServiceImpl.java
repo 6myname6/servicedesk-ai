@@ -37,9 +37,11 @@ import lombok.extern.slf4j.Slf4j;
  * <li>带 conversationId 时必须先验会话存在性（不存在 / 过期 / 非本人统一 404），
  * 否则非法会话会白跑一次 Embedding 与向量检索；</li>
  * <li>检索问题取「上一轮问题 + 当前问题」，解决追问省略主语时的召回问题；</li>
- * <li>无命中直接返回固定拒答话术，<b>不调用模型也不写会话</b>——把拒答写进历史，
- * 下一轮模型会把「没查到」当成事实依据；</li>
- * <li>有命中才调用模型，引用始终取检索结果，不解析模型输出里的编号。</li>
+ * <li>无论是否命中都调用模型：无命中时由提示词约束模型区分「相关但未收录」与「与售后无关」，
+ * 前者说明并建议转人工，后者委婉拒答，避免硬编码拒答把两类情况混为一谈；</li>
+ * <li>无命中（{@code noAnswer=true}）不写会话，只有真正有引用支撑的轮次进历史——
+ * 拒答写进历史后，下一轮模型会把「没查到」当成事实依据；</li>
+ * <li>引用始终取检索结果，不解析模型输出里的编号。</li>
  * </ol>
  *
  * <p>
@@ -58,10 +60,10 @@ public class AiRagServiceImpl implements AiRagService {
     /** 引用条数上限，越界直接 400，不静默截断，避免前端误以为参数生效 */
     private static final int MAX_TOP_K = 10;
 
-    /** 无命中时的固定话术，需与 rag.md 的拒答口径保持一致 */
+    /** 无命中且模型返回空答案时的兜底话术，需与 rag.md 的拒答口径保持一致 */
     private static final String NO_ANSWER = "知识库暂未收录相关内容，建议转人工处理。";
 
-    /** 模型返回空答案时的兜底话术，保证 answer 字段非空 */
+    /** 有引用但模型返回空答案时的兜底话术，保证 answer 字段非空 */
     private static final String EMPTY_ANSWER_FALLBACK = "已找到相关资料，请参考下方引用。";
 
     /** 会话存储，负责历史读写与 404 判定 */
@@ -103,29 +105,29 @@ public class AiRagServiceImpl implements AiRagService {
         // ② 检索问题 = 上一轮问题 + 当前问题：追问「那 P2 呢」也能召回
         String lastQuestion = ragConversationStore.extractLastQuestion(rounds);
         String retrievalQuery = lastQuestion.isEmpty() ? question : lastQuestion + "\n" + question;
+
+        // ③ 检索并标记命中情况：无命中不再短路，相关性判断交给模型
         List<CitationVO> citations = kbRetriever.retrieve(retrievalQuery, k);
-        if (citations.isEmpty()) {
-            // ③ 无命中必须在这里短路：交给模型「看着办」会把没有依据的常识写成答案
-            log.info("知识库问答无命中，conversationId={}，operatorId={}", conversationId, operator.id());
-            return AiRagChatVO.builder()
-                    .conversationId(conversationId)
-                    .answer(NO_ANSWER)
-                    .citations(List.of())
-                    .noAnswer(true)
-                    .build();
+        boolean noAnswer = citations.isEmpty();
+        if (noAnswer) {
+            log.info("知识库问答无命中，转由模型委婉拒答，conversationId={}，operatorId={}",
+                    conversationId, operator.id());
         }
 
-        // ④ 有命中才调模型，历史与引用都进 user 段
+        // ④ 无论是否有引用都调模型，引用为空时由 rag.md 约束模型拒答或引导
         String rawAnswer = aiGateway.chat(AiCallContext.of(AiScene.RAG, operator.id()),
                 ragPromptLoader.system(), ragPromptLoader.user(rounds, citations, question)).context();
-        String answer = normalizeAnswer(rawAnswer, conversationId);
-        ragConversationStore.appendRound(operator.id(), conversationId, question, answer);
+        String answer = normalizeAnswer(rawAnswer, conversationId, noAnswer);
+        if (!noAnswer) {
+            // 只有有据可依的轮次进历史：拒答写进历史，下一轮模型会把它当成事实依据
+            ragConversationStore.appendRound(operator.id(), conversationId, question, answer);
+        }
 
         return AiRagChatVO.builder()
                 .conversationId(conversationId)
                 .answer(answer)
                 .citations(citations)
-                .noAnswer(false)
+                .noAnswer(noAnswer)
                 .build();
     }
 
@@ -172,23 +174,24 @@ public class AiRagServiceImpl implements AiRagService {
     }
 
     /**
-     * 规整模型输出：去空白，空答案降级为兜底话术。
+     * 规整模型输出：去空白，空答案按是否有引用分别降级。
      *
      * <p>
      * 接口契约要求 {@code answer} 非空；模型偶发返回空串时不能直接返回，
-     * 否则前端会渲染一个只有引用的空白卡片。兜底话术同时会写进会话历史，
-     * 保证下一轮上下文完整。
+     * 否则前端会渲染一个只有引用的空白卡片。有引用时提示看下方资料，
+     * 无引用时退回固定拒答话术，避免出现「已找到相关资料」但列表为空的自相矛盾文案。
      * </p>
      *
      * @param rawAnswer      模型原始输出，可为 null
      * @param conversationId 会话 ID，仅用于日志
+     * @param noAnswer       本次是否无命中
      * @return 非空的答案正文
      */
-    private String normalizeAnswer(String rawAnswer, String conversationId) {
+    private String normalizeAnswer(String rawAnswer, String conversationId, boolean noAnswer) {
         String answer = rawAnswer == null ? "" : rawAnswer.strip();
         if (answer.isEmpty()) {
-            log.warn("知识库问答模型返回空答案，使用兜底话术，conversationId={}", conversationId);
-            return EMPTY_ANSWER_FALLBACK;
+            log.warn("知识库问答模型返回空答案，使用兜底话术，conversationId={}，noAnswer={}", conversationId, noAnswer);
+            return noAnswer ? NO_ANSWER : EMPTY_ANSWER_FALLBACK;
         }
         return answer;
     }

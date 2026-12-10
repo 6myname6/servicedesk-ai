@@ -49,6 +49,18 @@ class RagPromptLoaderTest {
     }
 
     /**
+     * 无引用时资料小节写入固定占位，避免空白资料段让模型自由发挥。
+     */
+    @Test
+    @DisplayName("提示词：无引用时资料小节写入无匹配占位")
+    void shouldMarkReferenceSectionWhenEmpty() {
+        String user = loader.user(List.of(), List.of(), "今天天气怎么样？");
+
+        assertThat(user).contains("【参考资料】\n（无匹配资料）");
+        assertThat(user).endsWith("今天天气怎么样？");
+    }
+
+    /**
      * 有历史时按时间正序放在参考资料之前，当前问题在最后。
      */
     @Test

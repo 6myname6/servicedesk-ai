@@ -35,6 +35,9 @@ public class RagPromptLoader {
     /** 参考资料小节标题，编号与 citations 顺序一致 */
     private static final String REFERENCE_HEADER = "【参考资料】";
 
+    /** 无引用时的占位说明，避免资料小节留空让模型误以为可以自由发挥 */
+    private static final String NO_REFERENCE = "（无匹配资料）";
+
     /** 当前问题小节标题，放在最后，让模型先读资料再看问题 */
     private static final String QUESTION_HEADER = "【当前问题】";
 
@@ -59,7 +62,7 @@ public class RagPromptLoader {
      * </p>
      *
      * @param rounds    历史轮次，按时间正序，可为空
-     * @param citations 检索到的引用，非空
+     * @param citations 检索到的引用，可为空；为空时资料小节写入固定占位，提示模型必须拒答
      * @param question  当前问题
      * @return 用户提示词
      */
@@ -73,6 +76,9 @@ public class RagPromptLoader {
             builder.append('\n');
         }
         builder.append(REFERENCE_HEADER).append('\n');
+        if (citations.isEmpty()) {
+            builder.append(NO_REFERENCE);
+        }
         for (int i = 0; i < citations.size(); i++) {
             CitationVO citation = citations.get(i);
             builder.append('[').append(i + 1).append("] ").append(nullToEmpty(citation.getTitle()));

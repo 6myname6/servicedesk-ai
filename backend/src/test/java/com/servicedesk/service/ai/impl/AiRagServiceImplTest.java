@@ -83,22 +83,25 @@ class AiRagServiceImplTest {
     }
 
     /**
-     * 不带 conversationId：服务端生成新 ID，检索问题就是当前问题。
+     * 无命中：仍然调用模型，由模型委婉拒答，且该轮不写入会话历史。
      */
     @Test
-    @DisplayName("问答：新建会话并用当前问题检索")
-    void shouldCreateConversationAndRetrieveWithQuestion() {
+    @DisplayName("问答：无命中仍调用模型，返回委婉拒答且不写会话")
+    void shouldCallModelEvenWhenNoHit() {
         when(ragConversationStore.generateConversationId()).thenReturn("conv-1");
         when(kbRetriever.retrieve(anyString(), eq(5))).thenReturn(List.of());
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("  这个问题不在知识库范围内，建议转人工处理。  ",
+                        "qwen-plus", 10, 20, 100L, "trace"));
 
-        AiRagChatVO result = service.chat(request("P1 响应时限？", null, null));
+        AiRagChatVO result = service.chat(request("今天天气怎么样？", null, null));
 
         assertThat(result.getConversationId()).isEqualTo("conv-1");
         assertThat(result.getNoAnswer()).isTrue();
-        assertThat(result.getAnswer()).isEqualTo("知识库暂未收录相关内容，建议转人工处理。");
+        assertThat(result.getAnswer()).isEqualTo("这个问题不在知识库范围内，建议转人工处理。");
         assertThat(result.getCitations()).isEmpty();
-        verify(kbRetriever).retrieve("P1 响应时限？", 5);
-        verifyNoInteractions(aiGateway);
+        verify(kbRetriever).retrieve("今天天气怎么样？", 5);
+        verify(aiGateway).chat(any(AiCallContext.class), eq("SYSTEM"), eq("USER"));
         verify(ragConversationStore, never()).appendRound(any(), any(), any(), any());
     }
 
@@ -112,10 +115,30 @@ class AiRagServiceImplTest {
         when(ragConversationStore.requireRounds(7L, "conv-1")).thenReturn(rounds);
         when(ragConversationStore.extractLastQuestion(rounds)).thenReturn("上一问");
         when(kbRetriever.retrieve(anyString(), eq(5))).thenReturn(List.of());
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("拒答", "qwen-plus", 1, 1, 1L, "trace"));
 
         service.chat(request("当前问", "conv-1", null));
 
         verify(kbRetriever).retrieve("上一问\n当前问", 5);
+    }
+
+    /**
+     * 无命中且模型返回空答案：退回固定拒答话术，保证 answer 非空且不写会话。
+     */
+    @Test
+    @DisplayName("问答：无命中且模型空答案时退回固定拒答话术")
+    void shouldFallbackToFixedRefusalWhenNoHitAndAnswerBlank() {
+        when(ragConversationStore.generateConversationId()).thenReturn("conv-1");
+        when(kbRetriever.retrieve(anyString(), eq(5))).thenReturn(List.of());
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("   ", "qwen-plus", 1, 1, 1L, "trace"));
+
+        AiRagChatVO result = service.chat(request("无关问题", null, null));
+
+        assertThat(result.getNoAnswer()).isTrue();
+        assertThat(result.getAnswer()).isEqualTo("知识库暂未收录相关内容，建议转人工处理。");
+        verify(ragConversationStore, never()).appendRound(any(), any(), any(), any());
     }
 
     /**
