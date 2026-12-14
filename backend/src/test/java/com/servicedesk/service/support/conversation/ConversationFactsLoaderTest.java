@@ -199,7 +199,9 @@ class ConversationFactsLoaderTest {
   /**
    * Mockito 参数匹配器：匹配指定 ID 的账号实体。
    *
-   * <p>实体没有重写 equals，必须用属性匹配，不能直接传对象实例。</p>
+   * <p>
+   * 实体没有重写 equals，必须用属性匹配，不能直接传对象实例。
+   * </p>
    *
    * @param id 期望的用户 ID
    * @return 匹配器占位对象
