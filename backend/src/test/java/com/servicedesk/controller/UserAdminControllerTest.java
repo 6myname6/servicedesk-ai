@@ -9,6 +9,7 @@ import com.servicedesk.entity.enums.Role;
 import com.servicedesk.mapper.CustomerMapper;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
+import java.util.HashSet;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,6 +75,13 @@ class UserAdminControllerTest {
   /** 用于直接签发指定角色的 token，绕开登录流程。 */
   @Autowired
   private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
 
   /** 用户 Mapper，用于造数与断言落库结果。 */
   @Autowired
@@ -550,7 +560,10 @@ class UserAdminControllerTest {
    */
   private String bearerOf(Long userId, Role role) {
     LoginUser user = new LoginUser(userId, "ut_operator", "操作员", role.name(), null);
-    return "Bearer " + jwtUtil.generate(user);
+    String token = jwtUtil.generate(user);
+    activeLoginStore.bind(user.id(), token);
+    activeLoginUserIds.add(user.id());
+    return "Bearer " + token;
   }
 
   /**
@@ -585,5 +598,16 @@ class UserAdminControllerTest {
     return sysUserMapper.selectOne(
         com.baomidou.mybatisplus.core.toolkit.Wrappers.<SysUser>lambdaQuery()
             .eq(SysUser::getUsername, username));
+  }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
   }
 }

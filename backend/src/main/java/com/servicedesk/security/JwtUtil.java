@@ -14,6 +14,7 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 
 /**
  * JWT 签发与解析工具。
@@ -69,6 +70,12 @@ public class JwtUtil {
   /**
    * 为登录用户签发 token。
    *
+   * <p>
+   * 每次签发写入随机 jti：JWT 的时间戳精确到秒，同一秒内的两次登录若载荷完全相同，
+   * 生成的 token 会一模一样，「后登录顶掉先登录」就无从区分。jti 保证每次登录的 token
+   * 字符串唯一，有效登录指纹才有意义。
+   * </p>
+   *
    * @param user 登录用户快照，不能为 null
    * @return 签好名的 JWT 字符串
    */
@@ -76,6 +83,7 @@ public class JwtUtil {
     Instant now = Instant.now();
     return Jwts.builder()
         .subject(String.valueOf(user.id()))
+        .id(UUID.randomUUID().toString())
         .claim(CLAIM_USERNAME, user.username())
         .claim(CLAIM_DISPLAY_NAME, user.displayName())
         .claim(CLAIM_ROLE, user.role())

@@ -6,6 +6,7 @@ import com.servicedesk.entity.Customer;
 import com.servicedesk.entity.SysUser;
 import com.servicedesk.mapper.CustomerMapper;
 import com.servicedesk.mapper.SysUserMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,6 +21,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
+import java.util.HashSet;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -85,6 +88,13 @@ class ProfileControllerTest {
   /** 用于直接签发指定角色的 token，绕开登录流程。 */
   @Autowired
   private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
 
   /** 密码编码器，用于校验落库密码确实是 BCrypt。 */
   @Autowired
@@ -307,7 +317,10 @@ class ProfileControllerTest {
    */
   private String signToken(Long userId) {
     LoginUser user = new LoginUser(userId, "ut_profile", "个人中心测试", "REPORTER", null);
-    return "Bearer " + jwtUtil.generate(user);
+    String token = jwtUtil.generate(user);
+    activeLoginStore.bind(user.id(), token);
+    activeLoginUserIds.add(user.id());
+    return "Bearer " + token;
   }
 
   /**
@@ -357,5 +370,16 @@ class ProfileControllerTest {
     user.setStatus(1);
     sysUserMapper.insert(user);
     return user;
+  }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
   }
 }

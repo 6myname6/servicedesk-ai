@@ -8,10 +8,13 @@ import com.servicedesk.entity.Team;
 import com.servicedesk.entity.enums.Role;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -20,6 +23,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -66,6 +71,17 @@ class TeamAdminControllerTest {
   /** 用于直接签发指定角色的 token，绕开登录流程。 */
   @Autowired
   private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
+
+  /** Redis 模板，仅用于用例结束后清理有效登录指纹。 */
+  @Autowired
+  private StringRedisTemplate stringRedisTemplate;
 
   /** 用户 Mapper，用于造账号数据。 */
   @Autowired
@@ -321,7 +337,10 @@ class TeamAdminControllerTest {
    */
   private String bearerOf(Long userId, Role role) {
     LoginUser user = new LoginUser(userId, "ut_operator", "操作员", role.name(), null);
-    return "Bearer " + jwtUtil.generate(user);
+    String token = jwtUtil.generate(user);
+    activeLoginStore.bind(user.id(), token);
+    activeLoginUserIds.add(user.id());
+    return "Bearer " + token;
   }
 
   /**
@@ -367,5 +386,16 @@ class TeamAdminControllerTest {
    */
   private Team findByTeamName(String name) {
     return teamMapper.selectOne(Wrappers.<Team>lambdaQuery().eq(Team::getName, name));
+  }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
   }
 }

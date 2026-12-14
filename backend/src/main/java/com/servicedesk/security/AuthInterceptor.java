@@ -16,7 +16,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
  *
  * <p>
  * 属于鉴权基础设施层。执行顺序：取请求头 → 校验 Bearer 格式 → 查 Redis 黑名单 →
- * 验签解析 → 查账号停用标记 → 写入 {@link UserContext}。任一步失败抛 401，由全局异常处理器统一输出。
+ * 验签解析 → 查账号停用标记 → 比对有效登录指纹 → 写入 {@link UserContext}。任一步失败抛 401，由全局异常处理器统一输出。
  * </p>
  *
  * <p>
@@ -49,6 +49,9 @@ public class AuthInterceptor implements HandlerInterceptor {
 
   /** 账号停用标记，命中说明该账号已被管理员停用，需立即失去访问能力。 */
   private final UserStatusCache userStatusCache;
+
+  /** 有效登录指纹，用于识别已被其他设备顶掉的 token。 */
+  private final ActiveLoginStore activeLoginStore;
 
   /**
    * 请求进入前校验身份并填充上下文。
@@ -92,6 +95,17 @@ public class AuthInterceptor implements HandlerInterceptor {
     } catch (Exception e) {
       log.error("检查账号{}状态失败", loginUser.id(), e);
       throw new BusinessException(503, "检查账号" + loginUser.id() + "状态失败");
+    }
+    try {
+      if (!activeLoginStore.matches(loginUser.id(), token)) {
+        log.warn("请求携带已被顶替的 token, userId={}, uri={}", loginUser.id(), request.getRequestURI());
+        throw new BusinessException(401, "账号已在其他设备登录，请重新登录");
+      }
+    } catch (BusinessException e) {
+      throw e;
+    } catch (Exception e) {
+      log.error("校验有效登录指纹失败, userId={}", loginUser.id(), e);
+      throw new BusinessException(503, "服务暂时不可用，请稍后重试");
     }
     UserContext.set(loginUser);
     return true;

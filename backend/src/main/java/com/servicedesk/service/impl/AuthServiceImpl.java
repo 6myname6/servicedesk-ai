@@ -12,6 +12,7 @@ import com.servicedesk.entity.Team;
 import com.servicedesk.mapper.CustomerMapper;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
 import com.servicedesk.security.LoginRateLimiter;
 import com.servicedesk.security.TokenBlackList;
@@ -62,6 +63,9 @@ public class AuthServiceImpl implements AuthService {
     /** 登出黑名单。 */
     private final TokenBlackList tokenBlackList;
 
+    /** 有效登录指纹存储，保证同一账号同一时刻只保留一处登录。 */
+    private final ActiveLoginStore activeLoginStore;
+
     /** 密码编码器。 */
     private final PasswordEncoder passwordEncoder;
     /** 登录频控器，按账号与客户端 IP 两个维度限制失败次数。 */
@@ -71,15 +75,15 @@ public class AuthServiceImpl implements AuthService {
      * 用户名密码登录。
      *
      * <p>
-     * 执行顺序：账号锁定检查 → IP 锁定检查 → 查库 → 校验密码 → 校验状态 → 签发 token。
-     * 两次锁定检查都放在查库之前，被限流的请求不消耗数据库连接。
+     * 执行顺序：账号锁定检查 → IP 锁定检查 → 查库 → 校验密码 → 校验状态 → 签发 token
+     * → 绑定有效登录指纹。两次锁定检查都放在查库之前，被限流的请求不消耗数据库连接。
      * </p>
      *
      * @param request  登录请求
      * @param clientIp 客户端 IP，用于 IP 维度失败限流
      * @return token、有效期与用户信息
      * @throws BusinessException 用户名不存在或密码错误抛 401；账号停用抛 403；
-     *                           账号或 IP 失败次数过多抛 429；频控依赖不可用抛 503
+     *                           账号或 IP 失败次数过多抛 429；频控或登录指纹依赖不可用抛 503
      */
     @Override
     public LoginVO login(LoginRequest request, String clientIp) {
@@ -116,9 +120,14 @@ public class AuthServiceImpl implements AuthService {
         LoginUser loginUser = new LoginUser(
                 user.getId(), user.getUsername(), user.getDisplayName(), user.getRole(), user.getTeamId());
 
-        loginRateLimiter.clearOnSuccess(user.getUsername());
-
         String token = jwtUtil.generate(loginUser);
+        try {
+            activeLoginStore.bind(user.getId(), token);
+        } catch (DataAccessException e) {
+            log.error("登录失败：有效登录指纹写入失败, userId={}", user.getId(), e);
+            throw new BusinessException(503, "服务暂时不可用，请稍后重试");
+        }
+        loginRateLimiter.clearOnSuccess(user.getUsername());
         log.info("登录成功, userId={}, username={}, role={}", user.getId(), user.getUsername(), user.getRole());
 
         return LoginVO.builder()
@@ -129,14 +138,27 @@ public class AuthServiceImpl implements AuthService {
     }
 
     /**
-     * 登出，把 token 加入黑名单，TTL 为 token 剩余有效期。
+     * 登出，解绑有效登录指纹并把 token 加入黑名单，TTL 为 token 剩余有效期。
+     *
+     * <p>
+     * 先解绑再拉黑：解绑成功后即使黑名单写入失败，token 也会因指纹不存在而失效；
+     * 解绑只删除与当前 token 匹配的指纹，不会误删同账号刚登录的新登录态。
+     * </p>
      *
      * @param token 当前请求携带的 JWT
+     * @throws BusinessException Redis 不可用时抛 503，前端可重试登出
      */
     @Override
     public void logout(String token) {
-        tokenBlackList.addBlackList(token);
-        log.info("用户登出, userId={}", UserContext.getUserId());
+        Long userId = UserContext.getUserId();
+        try {
+            activeLoginStore.unbind(userId, token);
+            tokenBlackList.addBlackList(token);
+        } catch (DataAccessException e) {
+            log.error("登出失败：Redis 不可用, userId={}", userId, e);
+            throw new BusinessException(503, "服务暂时不可用，请稍后重试");
+        }
+        log.info("用户登出, userId={}", userId);
     }
 
     /**

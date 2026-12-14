@@ -54,6 +54,9 @@ class AuthControllerTest {
   /** 登录失败计数的 IP 维度键前缀，与 LoginRateLimiter 保持一致。 */
   private static final String LOGIN_FAIL_IP_PREFIX = "auth:loginFail:ip:";
 
+  /** 有效登录指纹键前缀，与 ActiveLoginStore 保持一致。 */
+  private static final String ACTIVE_LOGIN_PREFIX = "auth:active:";
+
   /**
    * MockMvc 模拟请求的默认客户端地址。
    *
@@ -121,6 +124,9 @@ class AuthControllerTest {
       stringRedisTemplate.delete(BLACKLIST_PREFIX + TokenBlackList.sha256Hex(token));
     }
     issuedTokens.clear();
+    if (activeUser != null) {
+      stringRedisTemplate.delete(ACTIVE_LOGIN_PREFIX + activeUser.getId());
+    }
     clearLoginFailCounters();
   }
 
@@ -151,8 +157,8 @@ class AuthControllerTest {
   @DisplayName("登录成功：返回 token、expiresIn 与用户信息")
   void shouldLoginSuccessfully() throws Exception {
     mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody(activeUser.getUsername(), RAW_PASSWORD)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody(activeUser.getUsername(), RAW_PASSWORD)))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.code").value(200))
         .andExpect(jsonPath("$.data.token").isNotEmpty())
@@ -171,8 +177,8 @@ class AuthControllerTest {
   @DisplayName("密码错误：401 且提示用户名或密码错误")
   void shouldRejectWrongPassword() throws Exception {
     mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody(activeUser.getUsername(), "WrongPass1")))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody(activeUser.getUsername(), "WrongPass1")))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value(401))
         .andExpect(jsonPath("$.message").value("用户名或密码错误"));
@@ -187,8 +193,8 @@ class AuthControllerTest {
   @DisplayName("用户不存在：401 且提示与密码错误一致")
   void shouldRejectUnknownUser() throws Exception {
     mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody("no_such_user", RAW_PASSWORD)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody("no_such_user", RAW_PASSWORD)))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.message").value("用户名或密码错误"));
   }
@@ -212,14 +218,14 @@ class AuthControllerTest {
 
     for (int i = 0; i < 20; i++) {
       mockMvc.perform(post("/auth/login")
-              .contentType(MediaType.APPLICATION_JSON)
-              .content(loginBody("no_such_user_" + i, "WrongPass1")))
+          .contentType(MediaType.APPLICATION_JSON)
+          .content(loginBody("no_such_user_" + i, "WrongPass1")))
           .andExpect(status().isUnauthorized());
     }
 
     mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody(activeUser.getUsername(), RAW_PASSWORD)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody(activeUser.getUsername(), RAW_PASSWORD)))
         .andExpect(status().isTooManyRequests())
         .andExpect(jsonPath("$.code").value(429));
   }
@@ -233,8 +239,8 @@ class AuthControllerTest {
   @DisplayName("账号停用：403 且提示联系管理员")
   void shouldRejectDisabledUser() throws Exception {
     mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody(disabledUser.getUsername(), RAW_PASSWORD)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody(disabledUser.getUsername(), RAW_PASSWORD)))
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.code").value(403))
         .andExpect(jsonPath("$.message").value("账号已停用，请联系管理员"));
@@ -292,6 +298,76 @@ class AuthControllerTest {
   }
 
   /**
+   * 同一账号二次登录后，旧 token 在下一次请求立即失效，新 token 正常可用。
+   *
+   * <p>
+   * 这条用例覆盖「一处登录」的核心口径：后登录顶掉先登录，且被顶掉的旧端拿到
+   * 与普通失效不同的提示语，前端据此区分「过期」与「在别处登录」。
+   * </p>
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("一处登录：二次登录后旧 token 401，新 token 正常")
+  void shouldKickOldTokenAfterSecondLogin() throws Exception {
+    String oldToken = loginAndGetToken(activeUser.getUsername(), RAW_PASSWORD);
+    String newToken = loginAndGetToken(activeUser.getUsername(), RAW_PASSWORD);
+
+    // 两次登录签发的是不同 token，否则「顶号」无从区分
+    assertThat(newToken).isNotEqualTo(oldToken);
+
+    mockMvc.perform(get("/auth/me").header("Authorization", "Bearer " + oldToken))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(401))
+        .andExpect(jsonPath("$.message").value("账号已在其他设备登录，请重新登录"));
+
+    mockMvc.perform(get("/auth/me").header("Authorization", "Bearer " + newToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.username").value(activeUser.getUsername()));
+  }
+
+  /**
+   * 同一 token 多次请求视为同一处登录，不触发顶号。
+   *
+   * <p>
+   * 模拟同一浏览器多个标签页共享 token：校验只读不续期，任何一次请求都不应
+   * 把同一 token 判成第二处登录。
+   * </p>
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("一处登录：同一 token 反复请求均视为同一处登录")
+  void shouldTreatSameTokenRequestsAsOneLogin() throws Exception {
+    String token = loginAndGetToken(activeUser.getUsername(), RAW_PASSWORD);
+
+    for (int i = 0; i < 3; i++) {
+      mockMvc.perform(get("/auth/me").header("Authorization", "Bearer " + token))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.data.username").value(activeUser.getUsername()));
+    }
+  }
+
+  /**
+   * 登出时解绑有效登录指纹，避免残留指纹让已登出的旧 token 在下次登录前保持有效。
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("登出：删除有效登录指纹")
+  void shouldRemoveActiveLoginOnLogout() throws Exception {
+    String token = loginAndGetToken(activeUser.getUsername(), RAW_PASSWORD);
+    String activeKey = ACTIVE_LOGIN_PREFIX + activeUser.getId();
+    assertThat(stringRedisTemplate.hasKey(activeKey)).isTrue();
+
+    mockMvc.perform(post("/auth/logout").header("Authorization", "Bearer " + token))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.code").value(200));
+
+    assertThat(stringRedisTemplate.hasKey(activeKey)).isFalse();
+  }
+
+  /**
    * 登录并提取 token，同时登记以便测试结束后清理黑名单。
    *
    * @param username 登录名
@@ -301,8 +377,8 @@ class AuthControllerTest {
    */
   private String loginAndGetToken(String username, String password) throws Exception {
     String body = mockMvc.perform(post("/auth/login")
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(loginBody(username, password)))
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(loginBody(username, password)))
         .andExpect(status().isOk())
         .andReturn()
         .getResponse()

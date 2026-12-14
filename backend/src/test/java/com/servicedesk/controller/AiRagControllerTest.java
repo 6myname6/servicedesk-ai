@@ -8,10 +8,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.Set;
+import java.util.HashSet;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -22,6 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.entity.enums.Role;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
 import com.servicedesk.service.ai.AiRagService;
 import com.servicedesk.vo.AiRagChatVO;
@@ -47,6 +52,17 @@ class AiRagControllerTest {
     /** 用于直接签发登录态 token，绕开登录流程 */
     @Autowired
     private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
+
+  /** Redis 模板，仅用于用例结束后清理有效登录指纹。 */
+  @Autowired
+  private StringRedisTemplate stringRedisTemplate;
 
     /** 问答服务替身 */
     @MockitoBean
@@ -186,6 +202,20 @@ class AiRagControllerTest {
      */
     private String bearer() {
         LoginUser user = new LoginUser(7L, "ut_rag", "问答测试账号", Role.ENGINEER.name(), null);
-        return "Bearer " + jwtUtil.generate(user);
+        String token = jwtUtil.generate(user);
+        activeLoginStore.bind(user.id(), token);
+        activeLoginUserIds.add(user.id());
+        return "Bearer " + token;
     }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
+  }
 }

@@ -20,6 +20,7 @@ import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TicketAttachmentMapper;
 import com.servicedesk.mapper.TicketEventMapper;
 import com.servicedesk.mapper.TicketMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +36,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Set;
+import java.util.HashSet;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -86,6 +89,13 @@ class TicketControllerTest {
   /** 用于直接签发指定角色的 token，绕开登录流程。 */
   @Autowired
   private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
 
   /** 业务时钟，用于清理当日 Redis 序列键。 */
   @Autowired
@@ -495,7 +505,10 @@ class TicketControllerTest {
   private String bearerOf(SysUser user) {
     LoginUser loginUser = new LoginUser(user.getId(), user.getUsername(), user.getDisplayName(),
         user.getRole(), user.getTeamId());
-    return "Bearer " + jwtUtil.generate(loginUser);
+    String token = jwtUtil.generate(loginUser);
+    activeLoginStore.bind(loginUser.id(), token);
+    activeLoginUserIds.add(loginUser.id());
+    return "Bearer " + token;
   }
 
   /**
@@ -652,5 +665,16 @@ class TicketControllerTest {
     attachment.setCreatedAt(LocalDateTime.now());
     attachmentMapper.insert(attachment);
     return attachment;
+  }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
   }
 }

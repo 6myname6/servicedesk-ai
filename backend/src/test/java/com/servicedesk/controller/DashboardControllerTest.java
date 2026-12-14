@@ -13,13 +13,16 @@ import com.servicedesk.mapper.DeviceMapper;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
 import com.servicedesk.mapper.TicketMapper;
+import com.servicedesk.security.ActiveLoginStore;
 import com.servicedesk.security.JwtUtil;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.annotation.Transactional;
@@ -27,6 +30,8 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.nullValue;
@@ -61,6 +66,17 @@ class DashboardControllerTest {
   /** 用于直接签发指定角色的 token。 */
   @Autowired
   private JwtUtil jwtUtil;
+
+  /** 有效登录指纹存储，测试造 token 后需登记为当前有效登录。 */
+  @Autowired
+  private ActiveLoginStore activeLoginStore;
+
+  /** Redis 模板，仅用于用例结束后清理有效登录指纹。 */
+  @Autowired
+  private StringRedisTemplate stringRedisTemplate;
+
+  /** 本用例登记过有效登录的用户 ID，结束后清理，避免残留键顶掉同 ID 的真实账号。 */
+  private final Set<Long> activeLoginUserIds = new HashSet<>();
 
   /** 工单 Mapper。 */
   @Autowired
@@ -371,7 +387,10 @@ class DashboardControllerTest {
   private String bearerOf(SysUser user, Role role) {
     LoginUser loginUser = new LoginUser(user.getId(), user.getUsername(), user.getDisplayName(),
         role.name(), user.getTeamId());
-    return "Bearer " + jwtUtil.generate(loginUser);
+    String token = jwtUtil.generate(loginUser);
+    activeLoginStore.bind(loginUser.id(), token);
+    activeLoginUserIds.add(loginUser.id());
+    return "Bearer " + token;
   }
 
   /**
@@ -438,5 +457,16 @@ class DashboardControllerTest {
     entity.setStatus(DeviceStatus.ACTIVE.name());
     deviceMapper.insert(entity);
     return entity;
+  }
+
+  /**
+   * 清理本用例写入的有效登录指纹，避免残留键把同 ID 的真实账号顶下线。
+   */
+  @AfterEach
+  void clearActiveLogins() {
+    for (Long userId : activeLoginUserIds) {
+      stringRedisTemplate.delete("auth:active:" + userId);
+    }
+    activeLoginUserIds.clear();
   }
 }
