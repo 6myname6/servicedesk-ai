@@ -34,7 +34,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
   /** 放行白名单，不校验 token。 */
   private static final String[] WHITE_LIST = {
-      "/auth/login", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/actuator/**", "/error"
+      "/auth/login", "/ws/notifications", "/v3/api-docs/**", "/swagger-ui/**",
+      "/swagger-ui.html", "/actuator/**", "/error"
   };
 
   /** 登录鉴权拦截器。 */

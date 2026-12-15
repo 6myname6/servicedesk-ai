@@ -6,12 +6,15 @@ import com.servicedesk.dto.request.conversation.ConversationDirectRequest;
 import com.servicedesk.dto.request.conversation.ConversationMessageQueryRequest;
 import com.servicedesk.dto.request.conversation.ConversationMessageSendRequest;
 import com.servicedesk.dto.request.conversation.ConversationQueryRequest;
+import com.servicedesk.dto.request.conversation.ConversationReadRequest;
 import com.servicedesk.service.ConversationDirectService;
 import com.servicedesk.service.ConversationQueryService;
 import com.servicedesk.service.ConversationService;
+import com.servicedesk.service.ConversationUnreadService;
 import com.servicedesk.vo.ContactVO;
 import com.servicedesk.vo.ConversationMessageVO;
 import com.servicedesk.vo.ConversationVO;
+import com.servicedesk.vo.UnreadSummaryVO;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,6 +55,36 @@ public class ConversationController {
 
     /** 直聊服务。 */
     private final ConversationDirectService conversationDirectService;
+
+    /** 未读服务。 */
+    private final ConversationUnreadService conversationUnreadService;
+
+    /**
+     * 查询当前用户的未读汇总，对应接口文档 3.13。
+     *
+     * @return 是否存在未读与存在未读的会话 ID
+     */
+    @GetMapping("/unread")
+    public Result<UnreadSummaryVO> getUnreadSummary() {
+        log.debug("收到未读汇总请求");
+        return Result.success(conversationUnreadService.getUnreadSummary());
+    }
+
+    /**
+     * 标记会话已读，对应接口文档 3.14。
+     *
+     * @param id      会话 ID
+     * @param request 已读入参
+     * @return 无数据的成功响应
+     */
+    @PostMapping("/{id}/read")
+    public Result<Void> markRead(@PathVariable Long id,
+            @Valid @RequestBody ConversationReadRequest request) {
+        log.debug("收到标记已读请求, conversationId={}, lastMessageId={}",
+                id, request.getLastMessageId());
+        conversationUnreadService.markRead(id, request);
+        return Result.success();
+    }
 
     /**
      * 查询当前用户的会话列表。

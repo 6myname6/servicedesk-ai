@@ -1,10 +1,12 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 
 import AgentDrawer from '@/components/AgentDrawer.vue'
+import { notificationSocket } from '@/realtime/notificationSocket'
 import { useAuthStore } from '@/stores/auth'
+import { useNotificationsStore } from '@/stores/notifications'
 
 /** 左侧导航项，roles 为空表示所有角色可见。 */
 const MENUS = [
@@ -51,6 +53,7 @@ const MENUS = [
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const notifications = useNotificationsStore()
 
 /** 当前角色可见的菜单。 */
 const visibleMenus = computed(() =>
@@ -125,6 +128,16 @@ async function handleLogout() {
   await auth.logout()
   router.replace('/login')
 }
+
+onMounted(() => {
+  notifications.refreshSummary({ silent: true })
+  notificationSocket.start()
+})
+
+onBeforeUnmount(() => {
+  notificationSocket.stop()
+  notifications.clear()
+})
 </script>
 
 <template>
@@ -150,6 +163,10 @@ async function handleLogout() {
         >
           <el-icon class="sd-nav__icon"><component :is="item.icon" /></el-icon>
           <span>{{ item.label }}</span>
+          <span
+            v-if="item.path === '/messages' && notifications.hasUnread"
+            class="sd-nav__dot"
+          />
         </router-link>
       </nav>
 
@@ -314,6 +331,18 @@ async function handleLogout() {
 .sd-nav__icon {
   font-size: 15px;
   opacity: 0.9;
+}
+
+/* 侧栏未读红点：只表达存在未读，不展示数字 */
+.sd-nav__dot {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f56c6c;
+  transform: translateY(-50%);
 }
 
 .sd-sidebar__footer {

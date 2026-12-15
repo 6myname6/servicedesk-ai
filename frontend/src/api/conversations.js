@@ -20,6 +20,27 @@ export const conversationApi = {
   },
 
   /**
+   * 查询本人参与会话的未读汇总，对应接口文档 3.13。
+   *
+   * @param {object} [config] 额外的 axios 配置，轮询时传 `{ silent: true }`
+   * @returns {Promise<{hasUnread: boolean, conversationIds: number[]}>} 未读汇总，见附录 A.26
+   */
+  unreadSummary(config = {}) {
+    return http.get('/conversations/unread', config)
+  },
+
+  /**
+   * 推进会话已读游标，对应接口文档 3.14。
+   *
+   * @param {number} id 会话 ID
+   * @param {number} lastMessageId 实际看到的最后一条消息 ID
+   * @returns {Promise<null>} 无返回数据
+   */
+  markRead(id, lastMessageId) {
+    return http.post(`/conversations/${id}/read`, { lastMessageId })
+  },
+
+  /**
    * 分页查询会话消息，后端按时间倒序返回，前端翻转后正序展示。
    *
    * @param {number} id 会话 ID

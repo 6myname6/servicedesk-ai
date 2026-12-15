@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus'
 import { conversationApi } from '@/api/conversations'
 import { uploadFile } from '@/api/files'
 import { useAuthStore } from '@/stores/auth'
+import { useNotificationsStore } from '@/stores/notifications'
 import { formatShortDateTime } from '@/utils/format'
 
 /**
@@ -26,7 +27,7 @@ const props = defineProps({
 })
 
 /** 消息发送成功后通知父组件，用于刷新会话列表摘要。 */
-const emit = defineEmits(['sent'])
+const emit = defineEmits(['sent', 'read'])
 
 /** 每次加载的消息条数，与接口默认值一致。 */
 const PAGE_SIZE = 20
@@ -44,6 +45,9 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 
 const auth = useAuthStore()
+
+/** 未读 store，用于已读后清除红点。 */
+const notifications = useNotificationsStore()
 
 /** 消息列表，按时间正序。 */
 const messages = ref([])
@@ -73,6 +77,12 @@ let page = 1
 let pollTimer = null
 /** 轮询请求进行中标记，避免上一轮未返回时重复发起。 */
 let polling = false
+
+/** 已读请求进行中标记，避免轮询与实时事件重复提交。 */
+let markingRead = false
+
+/** 本组件最近一次成功提交的已读消息 ID，用于去重。 */
+let lastMarkedMessageId = null
 
 /** 当前用户 ID，用于判断消息左右气泡。 */
 const selfId = computed(() => auth.user?.id)
@@ -150,7 +160,11 @@ async function loadInitial() {
     const data = await requestPage(1)
     messages.value = (data?.records || []).slice().reverse()
     hasMore.value = messages.value.length < (data?.total || 0)
+    // 先结束加载态，消息列表才会渲染；否则 scrollToBottom 滚动的仍是占位节点
+    loading.value = false
     await scrollToBottom()
+    syncActiveConversation()
+    markVisibleRead()
   } catch (error) {
     messages.value = []
     hasMore.value = false
@@ -215,6 +229,8 @@ async function pollMessages() {
       }
     }
     hasMore.value = messages.value.length < (data?.total || 0)
+    syncActiveConversation()
+    markVisibleRead()
   } catch {
     // 轮询失败静默处理，等待下一轮；不打断当前输入
   } finally {
@@ -251,6 +267,7 @@ async function sendText() {
     draft.value = ''
     emit('sent', message)
     await scrollToBottom(true)
+    markVisibleRead()
   } catch {
     // 发送失败保留草稿；404 / 409 等提示由 HTTP 层统一展示
   } finally {
@@ -305,6 +322,7 @@ async function handleFileChange(event) {
     appendMessage(message)
     emit('sent', message)
     await scrollToBottom(true)
+    markVisibleRead()
   } catch {
     // 上传或发送失败时提示由 HTTP 层负责，用户可重新选择图片
   } finally {
@@ -312,8 +330,81 @@ async function handleFileChange(event) {
   }
 }
 
+/**
+ * 取当前会话 ID：优先使用显式传入的会话 ID，工单入口首条消息后从消息中取。
+ *
+ * @returns {number|null} 会话 ID，尚未建立会话时为 null
+ */
+function currentConversationId() {
+  return (
+    props.conversationId ||
+    messages.value[messages.value.length - 1]?.conversationId ||
+    null
+  )
+}
+
+/** 记录当前打开的会话，供实时消息判断是否需要立即已读。 */
+function syncActiveConversation() {
+  const conversationId = currentConversationId()
+  if (conversationId) {
+    notifications.setActiveConversation(conversationId)
+  }
+}
+
+/**
+ * 页面可见时把已读游标推进到实际看到的最后一条消息。
+ *
+ * <p>只读会话同样调用：只读限制发送，不影响清除红点。</p>
+ *
+ * @returns {Promise<void>}
+ */
+async function markVisibleRead() {
+  if (document.visibilityState !== 'visible' || markingRead) {
+    return
+  }
+  const last = messages.value[messages.value.length - 1]
+  const conversationId = currentConversationId()
+  if (!last || !conversationId || last.id === lastMarkedMessageId) {
+    return
+  }
+  markingRead = true
+  try {
+    await conversationApi.markRead(conversationId, last.id)
+    lastMarkedMessageId = last.id
+    notifications.markReadLocal(conversationId)
+    emit('read', { conversationId, lastMessageId: last.id })
+  } catch {
+    // 标记失败保留红点，下一轮轮询或重新打开时重试
+  } finally {
+    markingRead = false
+  }
+}
+
+/**
+ * 实时消息到达且属于当前会话时立即刷新并标记已读。
+ *
+ * @returns {Promise<void>}
+ */
+async function refreshLatest() {
+  await pollMessages()
+  await markVisibleRead()
+}
+
+/**
+ * 处理实时消息事件：只响应当前会话。
+ *
+ * @param {CustomEvent} event 实时消息事件
+ */
+function handleIncomingMessage(event) {
+  const conversationId = event?.detail?.conversationId
+  if (conversationId && conversationId === currentConversationId()) {
+    refreshLatest()
+  }
+}
+
 onMounted(() => {
   loadInitial()
+  window.addEventListener('sd:chat-message', handleIncomingMessage)
   pollTimer = window.setInterval(pollMessages, POLL_INTERVAL)
 })
 
@@ -322,7 +413,13 @@ onBeforeUnmount(() => {
     window.clearInterval(pollTimer)
     pollTimer = null
   }
+  window.removeEventListener('sd:chat-message', handleIncomingMessage)
+  if (notifications.activeConversationId === currentConversationId()) {
+    notifications.setActiveConversation(null)
+  }
 })
+
+defineExpose({ refreshLatest })
 </script>
 
 <template>

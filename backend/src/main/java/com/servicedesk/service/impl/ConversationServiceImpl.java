@@ -23,6 +23,7 @@ import com.servicedesk.mapper.TicketMapper;
 import com.servicedesk.service.ConversationService;
 import com.servicedesk.service.support.conversation.ConversationAccessGuard;
 import com.servicedesk.service.support.conversation.ConversationMessageValidator;
+import com.servicedesk.service.support.conversation.ConversationNotificationPublisher;
 import com.servicedesk.service.support.conversation.ConversationPayload;
 import com.servicedesk.service.support.conversation.ConversationWriter;
 import com.servicedesk.vo.ConversationMessageVO;
@@ -66,6 +67,9 @@ public class ConversationServiceImpl implements ConversationService {
 
     /** 会话创建器，工单入口懒创建会话。 */
     private final ConversationWriter conversationWriter;
+
+    /** 实时事件发布器，消息提交后推送 MESSAGE。 */
+    private final ConversationNotificationPublisher notificationPublisher;
 
     /** 业务时钟，消息时间统一由它生成。 */
     private final Clock clock;
@@ -170,6 +174,8 @@ public class ConversationServiceImpl implements ConversationService {
         patch.setId(conversation.getId());
         patch.setLastMessageAt(now);
         conversationMapper.updateById(patch);
+
+        notificationPublisher.publishMessage(conversation, message);
 
         log.info("发送私信成功, conversationId={}, messageId={}, type={}, senderId={}, contentLength={}",
                 conversation.getId(), message.getId(), payload.type(), operator.id(),

@@ -23,7 +23,9 @@ export default defineConfig({
       // 后端 context-path 就是 /api，代理时保留前缀
       '/api': {
         target: 'http://127.0.0.1:8080',
-        changeOrigin: true
+        changeOrigin: true,
+        // 私信实时通知走 WebSocket，代理必须转发 Upgrade 请求
+        ws: true
       }
     }
   },

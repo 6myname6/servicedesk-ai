@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import ConversationThread from '@/components/ConversationThread.vue'
 import { conversationApi } from '@/api/conversations'
+import { useNotificationsStore } from '@/stores/notifications'
 import { ROLE_LABELS } from '@/utils/dict'
 import { formatShortDateTime } from '@/utils/format'
 
@@ -52,6 +53,9 @@ const teamByUser = ref({})
 
 /** 会话列表刷新定时器。 */
 let refreshTimer = null
+
+/** 未读状态 store。 */
+const notifications = useNotificationsStore()
 
 /** 对方姓名首字。 */
 function initial(name) {
@@ -129,6 +133,7 @@ function selectConversation(conversation) {
     return
   }
   active.value = toActive(conversation)
+  notifications.setActiveConversation(conversation.id)
 }
 
 /** 首次加载会话列表；无选中会话时默认打开第一条。 */
@@ -373,9 +378,28 @@ function handleSent(message) {
   sortConversations()
 }
 
+/**
+ * 收到实时消息事件：列表里还没有该会话时刷新一次。
+ *
+ * <p>红点由未读 store 处理；这里只负责让新会话出现在左侧列表。</p>
+ *
+ * @param {CustomEvent} event 实时消息事件
+ */
+function handleIncomingMessage(event) {
+  const conversationId = event?.detail?.conversationId
+  if (!conversationId) {
+    return
+  }
+  if (!conversations.value.some((item) => item.id === conversationId)) {
+    refreshConversations()
+  }
+}
+
 onMounted(() => {
   loadConversations()
   loadTeamCache()
+  notifications.refreshSummary({ silent: true })
+  window.addEventListener('sd:chat-message', handleIncomingMessage)
   refreshTimer = window.setInterval(refreshConversations, LIST_REFRESH_INTERVAL)
 })
 
@@ -384,6 +408,8 @@ onBeforeUnmount(() => {
     window.clearInterval(refreshTimer)
     refreshTimer = null
   }
+  window.removeEventListener('sd:chat-message', handleIncomingMessage)
+  notifications.setActiveConversation(null)
 })
 </script>
 
@@ -428,7 +454,13 @@ onBeforeUnmount(() => {
               <span class="conv__avatar">{{ initial(conversation.peerName) }}</span>
               <span class="conv__main">
                 <span class="conv__top">
-                  <strong class="conv__name">{{ conversation.peerName }}</strong>
+                  <span class="conv__title">
+                    <strong class="conv__name">{{ conversation.peerName }}</strong>
+                    <span
+                      v-if="notifications.isUnread(conversation.id)"
+                      class="conv__dot"
+                    />
+                  </span>
                   <em class="conv__time">{{ formatShortDateTime(conversation.lastMessageAt) }}</em>
                 </span>
                 <span class="conv__bottom">
@@ -725,6 +757,22 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 会话标题与未读红点：红点只表达存在未读，不展示数字 */
+.conv__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.conv__dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #f56c6c;
 }
 
 .conv__time {

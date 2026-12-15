@@ -83,6 +83,11 @@ app:
     # 仅当应用部署在可信反向代理（Nginx 等）之后才可开启；直连部署时开启，
     # 攻击者可伪造该请求头，每次换一个伪造 IP 即可绕过 IP 维度限流。
     trust-proxy: ${TRUST_PROXY:false}
+  ws:
+    # 允许的 WebSocket Origin，多个用逗号分隔；本地开发默认 *，生产按前端域名收紧
+    allowed-origins: ${WS_ALLOWED_ORIGINS:*}
+    # 握手票据有效期（秒），固定 60，见接口文档 3.15
+    ticket-ttl-seconds: ${WS_TICKET_TTL_SECONDS:60}
 
 springdoc:
   api-docs:

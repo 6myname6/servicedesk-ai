@@ -35,7 +35,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * 私信接口的集成测试（接口文档 3.5 / 3.6 / 3.8 / 3.10 / 3.11 / 3.12）。
+ * 私信接口的集成测试（接口文档 3.5 / 3.6 / 3.8 / 3.10 / 3.11 / 3.12 / 3.13 / 3.14 / 3.15）。
  *
  * <p>
  * 属于接口层测试：启动完整上下文，走真实拦截器、Service 与 MySQL，数据由用例自建并
@@ -201,6 +201,103 @@ class ConversationControllerTest {
             .header("Authorization", bearerOf(admin, Role.ADMIN)))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.code").value(404));
+  }
+
+  @Test
+  @DisplayName("未读汇总与标记已读：对方消息计未读，读后清空且幂等")
+  void shouldSummarizeUnreadAndMarkRead() throws Exception {
+    Ticket ticket = insertTicket(TicketStatus.IN_PROGRESS, reporter, engineer, team);
+    MvcResult sent = mockMvc.perform(post("/tickets/{id}/messages", ticket.getId())
+            .header("Authorization", bearerOf(reporter, Role.REPORTER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"type\":\"TEXT\",\"content\":\"请尽快处理\"}"))
+        .andExpect(status().isOk())
+        .andReturn();
+    int conversationId = JsonPath.read(sent.getResponse().getContentAsString(),
+        "$.data.conversationId");
+    int messageId = JsonPath.read(sent.getResponse().getContentAsString(), "$.data.id");
+
+    mockMvc.perform(get("/conversations/unread")
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.hasUnread").value(true))
+        .andExpect(jsonPath("$.data.conversationIds[0]").value(conversationId));
+
+    mockMvc.perform(post("/conversations/{id}/read", conversationId)
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"lastMessageId\":" + messageId + "}"))
+        .andExpect(status().isOk());
+
+    mockMvc.perform(get("/conversations/unread")
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER)))
+        .andExpect(jsonPath("$.data.hasUnread").value(false))
+        .andExpect(jsonPath("$.data.conversationIds").isEmpty());
+
+    mockMvc.perform(get("/conversations/unread")
+            .header("Authorization", bearerOf(reporter, Role.REPORTER)))
+        .andExpect(jsonPath("$.data.hasUnread").value(false));
+
+    mockMvc.perform(post("/conversations/{id}/read", conversationId)
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"lastMessageId\":" + messageId + "}"))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("标记已读：非参与方 404，消息不属于会话 400")
+  void shouldRejectInvalidMarkRead() throws Exception {
+    Ticket firstTicket = insertTicket(TicketStatus.IN_PROGRESS, reporter, engineer, team);
+    MvcResult firstSent = mockMvc.perform(post("/tickets/{id}/messages", firstTicket.getId())
+            .header("Authorization", bearerOf(reporter, Role.REPORTER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"type\":\"TEXT\",\"content\":\"会话一\"}"))
+        .andExpect(status().isOk())
+        .andReturn();
+    int firstConversationId = JsonPath.read(firstSent.getResponse().getContentAsString(),
+        "$.data.conversationId");
+
+    Ticket secondTicket = insertTicket(TicketStatus.IN_PROGRESS, reporter, engineer, team);
+    MvcResult secondSent = mockMvc.perform(post("/tickets/{id}/messages", secondTicket.getId())
+            .header("Authorization", bearerOf(reporter, Role.REPORTER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"type\":\"TEXT\",\"content\":\"会话二\"}"))
+        .andExpect(status().isOk())
+        .andReturn();
+    int secondMessageId = JsonPath.read(secondSent.getResponse().getContentAsString(), "$.data.id");
+
+    mockMvc.perform(post("/conversations/{id}/read", firstConversationId)
+            .header("Authorization", bearerOf(admin, Role.ADMIN))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"lastMessageId\":" + secondMessageId + "}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.code").value(404));
+
+    mockMvc.perform(post("/conversations/{id}/read", firstConversationId)
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"lastMessageId\":" + secondMessageId + "}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.code").value(400))
+        .andExpect(jsonPath("$.message").value("消息不属于该会话"));
+  }
+
+  @Test
+  @DisplayName("WebSocket 票据：登录用户可换取一次性票据，未登录取 401")
+  void shouldIssueWsTicket() throws Exception {
+    MvcResult result = mockMvc.perform(post("/ws/tickets")
+            .header("Authorization", bearerOf(engineer, Role.ENGINEER)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.ticket").isNotEmpty())
+        .andExpect(jsonPath("$.data.expiresIn").value(60))
+        .andReturn();
+    String ticket = JsonPath.read(result.getResponse().getContentAsString(), "$.data.ticket");
+    stringRedisTemplate.delete("ws:ticket:" + ticket);
+
+    mockMvc.perform(post("/ws/tickets"))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(401));
   }
 
   /**

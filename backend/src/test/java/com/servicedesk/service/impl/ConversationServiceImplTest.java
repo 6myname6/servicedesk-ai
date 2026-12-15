@@ -18,6 +18,7 @@ import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TicketMapper;
 import com.servicedesk.service.support.conversation.ConversationAccessGuard;
 import com.servicedesk.service.support.conversation.ConversationMessageValidator;
+import com.servicedesk.service.support.conversation.ConversationNotificationPublisher;
 import com.servicedesk.service.support.conversation.ConversationPayload;
 import com.servicedesk.service.support.conversation.ConversationWriter;
 import com.servicedesk.vo.ConversationMessageVO;
@@ -94,6 +95,10 @@ class ConversationServiceImplTest {
   @Mock
   private ConversationWriter conversationWriter;
 
+  /** 实时事件发布器替身。 */
+  @Mock
+  private ConversationNotificationPublisher notificationPublisher;
+
   /** 被测服务。 */
   private ConversationServiceImpl service;
 
@@ -103,7 +108,8 @@ class ConversationServiceImplTest {
   @BeforeEach
   void setUp() {
     service = new ConversationServiceImpl(accessGuard, messageValidator, conversationMapper,
-        messageMapper, sysUserMapper, ticketMapper, conversationWriter, FIXED_CLOCK);
+        messageMapper, sysUserMapper, ticketMapper, conversationWriter, notificationPublisher,
+        FIXED_CLOCK);
     UserContext.set(operator());
   }
 
