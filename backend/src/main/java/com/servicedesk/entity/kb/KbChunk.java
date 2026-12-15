@@ -25,10 +25,13 @@ public class KbChunk {
     /** 主键，PG {@code BIGSERIAL} 自增。 */
     private Long id;
 
+    /** 所属租户 ID，跨库逻辑外键 MySQL tenant.id；检索 SQL 必须显式过滤。 */
+    private Long tenantId;
+
     /** 文章 ID，跨库逻辑外键，指向 MySQL 的 {@code kb_article.id}。 */
     private Long articleId;
 
-    /** 块序号，从 1 起，与 {@link #articleId} 组成唯一键 {@code uk_article_chunk}。 */
+    /** 块序号，从 1 起，与租户、文章共同组成唯一键 {@code uk_tenant_article_chunk}。 */
     private Integer chunkNo;
 
     /** 所属章节标题，可空；块正文首行已经带了「文章标题 > 章节标题」前缀。 */

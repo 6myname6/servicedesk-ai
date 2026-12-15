@@ -29,6 +29,9 @@ public class ConversationMessage {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 消息类型：TEXT / IMAGE，取值见 {@code MessageType}。 */
   private String type;
 

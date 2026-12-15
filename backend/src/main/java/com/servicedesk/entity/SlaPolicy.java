@@ -29,6 +29,9 @@ public class SlaPolicy {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 策略名，如 {@code P1 标准}。 */
   private String name;
 

@@ -27,6 +27,9 @@ public class TicketFeedback {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 工单 ID，逻辑外键 ticket.id，唯一。 */
   private Long ticketId;
 

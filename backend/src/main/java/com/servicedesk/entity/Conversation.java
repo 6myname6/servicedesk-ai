@@ -36,6 +36,9 @@ public class Conversation {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 会话类型：TICKET / DIRECT，取值见 {@code ConversationType}。 */
   private String type;
 

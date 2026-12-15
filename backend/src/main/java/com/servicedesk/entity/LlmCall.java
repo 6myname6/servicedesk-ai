@@ -31,6 +31,9 @@ public class LlmCall {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；用于按租户计量与配额。 */
+  private Long tenantId;
+
   /** 链路 ID，必填；同一次请求内的多次模型调用共用一个值，便于串联日志。 */
   private String traceId;
 

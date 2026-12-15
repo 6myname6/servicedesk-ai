@@ -29,6 +29,9 @@ public class ConversationRead {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 会话 ID，逻辑外键 conversation.id；与 user_id 组成唯一键。 */
   private Long conversationId;
 

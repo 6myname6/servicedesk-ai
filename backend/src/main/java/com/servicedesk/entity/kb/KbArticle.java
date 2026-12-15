@@ -35,6 +35,9 @@ public class KbArticle {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 标题，必填，长度不超过 255。 */
   private String title;
 

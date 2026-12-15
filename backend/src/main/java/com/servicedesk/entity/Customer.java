@@ -24,6 +24,9 @@ public class Customer {
   @TableId(type = IdType.AUTO)
   private Long id;
 
+  /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
+  private Long tenantId;
+
   /** 客户名，不允许为空，不做唯一约束（同一集团可能存在同名子公司）。 */
   private String name;
 
