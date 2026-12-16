@@ -9,6 +9,7 @@ import com.servicedesk.common.api.PageResult;
 import com.servicedesk.common.config.KbIndexExecutorConfig;
 import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.dto.request.kb.KbArticleQueryRequest;
 import com.servicedesk.dto.request.kb.KbArticleSaveRequest;
 import com.servicedesk.entity.enums.FileBizType;
@@ -262,7 +263,7 @@ public class KbArticleServiceImpl implements KbArticleService {
             throw new BusinessException(500, "知识文档保存失败，请稍后重试");
         }
         try {
-            kbIndexExecutor.execute(() -> kbIndexService.parseAndIndex(article.getId()));
+            kbIndexExecutor.execute(wrapWithTenantContext(() -> kbIndexService.parseAndIndex(article.getId())));
         } catch (RejectedExecutionException e) {
             kbArticleMapper.update(null, Wrappers.<KbArticle>lambdaUpdate()
                     .eq(KbArticle::getId, article.getId())
@@ -296,9 +297,7 @@ public class KbArticleServiceImpl implements KbArticleService {
             throw new BusinessException(409, " 文章正在索引中，请稍后重试");
         }
         try {
-            kbIndexExecutor.execute(() -> {
-                kbIndexService.index(id);
-            });
+            kbIndexExecutor.execute(wrapWithTenantContext(() -> kbIndexService.index(id)));
         } catch (RejectedExecutionException e) {
             kbArticleMapper.update(new LambdaUpdateWrapper<KbArticle>()
                     .eq(KbArticle::getId, id)
@@ -343,6 +342,33 @@ public class KbArticleServiceImpl implements KbArticleService {
             return "document";
         }
         return name.length() > 255 ? name.substring(0, 255) : name;
+    }
+
+    /**
+     * 给索引任务带上提交线程的租户上下文。
+     *
+     * <p>
+     * 索引线程池是普通 {@link ThreadPoolExecutor}，不继承调用线程的 {@code ThreadLocal}；
+     * 而索引过程要读写 MySQL，缺失上下文会被 {@code TenantLineHandler} 直接拒绝。
+     * 因此在提交线程捕获快照，池线程内设置，执行完必须清理，
+     * 否则线程复用时会把上一个租户串到下一个索引任务上。
+     * </p>
+     *
+     * @param task 索引任务
+     * @return 带租户上下文的任务
+     */
+    private Runnable wrapWithTenantContext(Runnable task) {
+        Long tenantId = TenantContext.get();
+        String tenantType = TenantContext.getType();
+        String tenantCode = TenantContext.getCode();
+        return () -> {
+            TenantContext.set(tenantId, tenantType, tenantCode);
+            try {
+                task.run();
+            } finally {
+                TenantContext.clear();
+            }
+        };
     }
 
     /**
