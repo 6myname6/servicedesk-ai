@@ -21,11 +21,11 @@ import com.servicedesk.entity.enums.TicketStatus;
  * @param type               会话类型
  * @param participantAId     参与方 A（较小用户 ID）
  * @param participantBId     参与方 B（较大用户 ID）
- * @param ticketAssigneeId   工单会话创建时的接单工程师快照；DIRECT 为 null
- * @param currentAssigneeId  工单当前接单工程师；DIRECT 为 null
- * @param ticketStatus       工单当前状态；DIRECT 为 null
- * @param participantsActive 双方账号是否都启用；仅 DIRECT 使用
- * @param relationValid      关系是否仍成立；仅 DIRECT 使用
+ * @param ticketAssigneeId   工单会话创建时的接单工程师快照；DIRECT / PLATFORM 为 null
+ * @param currentAssigneeId  工单当前接单工程师；DIRECT / PLATFORM 为 null
+ * @param ticketStatus       工单当前状态；DIRECT / PLATFORM 为 null
+ * @param participantsActive 双方账号是否都启用；DIRECT 为双方账号，PLATFORM 为「租户启用且企业联系人可用」
+ * @param relationValid      关系是否仍成立；DIRECT 为关系白名单，PLATFORM 与 participantsActive 同值
  */
 public record ConversationFacts(
         ConversationType type,
@@ -56,7 +56,8 @@ public record ConversationFacts(
      *
      * <p>
      * TICKET：工单进入终态，或当前接单人与创建快照不一致（改派）即只读；
-     * DIRECT：任一方停用或关系解除即只读。关系恢复后自动解冻，不做额外写操作。
+     * DIRECT：任一方停用或关系解除即只读；PLATFORM：租户停用或企业联系人不可用即只读。
+     * 关系恢复后自动解冻，不做额外写操作。
      * </p>
      *
      * @return true 表示只读，只允许读历史，发送返回 409
@@ -66,7 +67,7 @@ public record ConversationFacts(
             case TICKET -> ticketStatus == null
                     || ticketStatus.isTerminal()
                     || !Objects.equals(ticketAssigneeId, currentAssigneeId);
-            case DIRECT -> !participantsActive || !relationValid;
+            case DIRECT, PLATFORM -> !participantsActive || !relationValid;
         };
     }
 }

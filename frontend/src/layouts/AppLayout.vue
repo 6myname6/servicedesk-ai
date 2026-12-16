@@ -47,6 +47,20 @@ const MENUS = [
     icon: 'Setting',
     match: ['/admin/users', '/admin/teams'],
     roles: ['ADMIN']
+  },
+  {
+    label: '租户管理',
+    path: '/platform/tenants',
+    icon: 'OfficeBuilding',
+    match: ['/platform/tenants'],
+    roles: ['PLATFORM_ADMIN']
+  },
+  {
+    label: '平台消息',
+    path: '/platform/messages',
+    icon: 'ChatDotRound',
+    match: ['/platform/messages'],
+    roles: ['PLATFORM_ADMIN']
   }
 ]
 
@@ -55,10 +69,13 @@ const router = useRouter()
 const auth = useAuthStore()
 const notifications = useNotificationsStore()
 
-/** 当前角色可见的菜单。 */
-const visibleMenus = computed(() =>
-  MENUS.filter((item) => !item.roles || item.roles.includes(auth.role))
-)
+/** 当前角色可见的菜单；平台管理员只保留租户管理。 */
+const visibleMenus = computed(() => {
+  if (auth.role === 'PLATFORM_ADMIN') {
+    return MENUS.filter((item) => item.roles?.includes('PLATFORM_ADMIN'))
+  }
+  return MENUS.filter((item) => !item.roles || item.roles.includes(auth.role))
+})
 
 /** 当前页面标题，用于面包屑末级。 */
 const currentTitle = computed(() => route.meta.title || '')
@@ -77,14 +94,16 @@ const todayText = computed(() => {
 /** 头像上的姓名首字。 */
 const avatarText = computed(() => (auth.user?.displayName || '用').slice(0, 1))
 
-/** 侧栏副标题：角色 + 归属，团队与客户互斥，最多显示一个。 */
+/** 侧栏副标题：企业编码 + 角色 + 归属，团队与客户互斥，最多显示一个。 */
 const orgLabel = computed(() => {
   const orgName = auth.user?.teamName || auth.user?.customerName
-  return orgName ? `${auth.roleLabel} · ${orgName}` : auth.roleLabel
+  return [auth.user?.tenantCode, auth.roleLabel, orgName].filter(Boolean).join(' · ')
 })
 
-/** 当前页不是建单页时才显示顶栏的建单入口。 */
-const showCreateButton = computed(() => route.name !== 'ticket-create')
+/** 当前页不是建单页且不是平台管理员时才显示顶栏的建单入口。 */
+const showCreateButton = computed(
+  () => route.name !== 'ticket-create' && auth.role !== 'PLATFORM_ADMIN'
+)
 
 /**
  * 判断导航项是否处于选中态。
@@ -130,6 +149,10 @@ async function handleLogout() {
 }
 
 onMounted(() => {
+  // 平台管理员没有租户业务数据，不订阅私信未读与实时连接，避免无意义的 403
+  if (auth.role === 'PLATFORM_ADMIN') {
+    return
+  }
   notifications.refreshSummary({ silent: true })
   notificationSocket.start()
 })
@@ -205,7 +228,7 @@ onBeforeUnmount(() => {
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item disabled>
-                  {{ auth.user?.displayName }} · {{ auth.roleLabel }}
+                  {{ auth.user?.tenantCode }} · {{ auth.user?.displayName }} · {{ auth.roleLabel }}
                 </el-dropdown-item>
                 <el-dropdown-item command="profile" divided>个人中心</el-dropdown-item>
                 <el-dropdown-item command="logout">退出登录</el-dropdown-item>
@@ -220,8 +243,8 @@ onBeforeUnmount(() => {
       </main>
     </div>
 
-    <!-- 全局 AI 坐席入口（C-01） -->
-    <AgentDrawer />
+    <!-- 全局 AI 坐席入口（C-01）；平台管理员不参与租户业务，不渲染 -->
+    <AgentDrawer v-if="auth.role !== 'PLATFORM_ADMIN'" />
   </div>
 </template>
 

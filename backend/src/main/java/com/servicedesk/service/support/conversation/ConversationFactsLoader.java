@@ -11,15 +11,18 @@ import java.util.stream.Stream;
 import org.springframework.stereotype.Component;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.servicedesk.common.tenant.TenantResolver;
 import com.servicedesk.domain.conversation.ConversationFacts;
 import com.servicedesk.entity.Conversation;
 import com.servicedesk.entity.SysUser;
 import com.servicedesk.entity.Team;
+import com.servicedesk.entity.Tenant;
 import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.enums.ConversationType;
 import com.servicedesk.entity.enums.TicketStatus;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
+import com.servicedesk.mapper.TenantMapper;
 import com.servicedesk.mapper.TicketMapper;
 
 import lombok.RequiredArgsConstructor;
@@ -50,6 +53,9 @@ public class ConversationFactsLoader {
     /** 团队 Mapper，批量加载团队与主管集合。 */
     private final TeamMapper teamMapper;
 
+    /** 租户 Mapper，取 PLATFORM 会话所属租户的状态（{@code tenant} 表不受租户注入约束）。 */
+    private final TenantMapper tenantMapper;
+
     /** 关系判定器，判断 DIRECT 关系是否仍成立。 */
     private final ConversationRelationResolver relationResolver;
 
@@ -58,13 +64,14 @@ public class ConversationFactsLoader {
      *
      * @param conversation 会话实体，不能为 null
      * @return 判定事实，不会为 null
-     * @throws IllegalStateException 会话类型不是 TICKET / DIRECT 时抛出，属于数据损坏
+     * @throws IllegalStateException 会话类型不是 TICKET / DIRECT / PLATFORM 时抛出，属于数据损坏
      */
     public ConversationFacts load(Conversation conversation) {
         ConversationType type = ConversationType.valueOf(conversation.getType());
         return switch (type) {
             case TICKET -> loadTicket(conversation);
             case DIRECT -> loadDirect(conversation);
+            case PLATFORM -> loadPlatform(conversation);
         };
     }
 
@@ -97,11 +104,12 @@ public class ConversationFactsLoader {
         Map<Long, SysUser> userById = loadUsers(userIds);
         Map<Long, Team> teamById = loadTeams(userById.values());
         Set<Long> supervisorIds = loadSupervisorIds(userIds);
+        Map<Long, Tenant> tenantById = loadTenants(conversations);
 
         Map<Long, ConversationFacts> result = new HashMap<>();
         for (Conversation conversation : conversations) {
             result.put(conversation.getId(),
-                    build(conversation, ticketById, userById, teamById, supervisorIds));
+                    build(conversation, ticketById, userById, teamById, supervisorIds, tenantById));
         }
         return result;
     }
@@ -154,6 +162,35 @@ public class ConversationFactsLoader {
     }
 
     /**
+     * 加载平台会话事实。
+     *
+     * <p>
+     * 平台会话的两名参与方分属平台租户与企业租户，租户内查询只能读到企业联系人，
+     * 因此这里不比对双方账号，只判定「租户启用 且 企业联系人可用」：
+     * 租户停用后企业侧无法登录，会话冻结为只读，历史对双方仍可读。
+     * </p>
+     *
+     * @param conversation 平台会话
+     * @return 平台会话事实
+     */
+    private ConversationFacts loadPlatform(Conversation conversation) {
+        Map<Long, SysUser> userById = loadUsers(participantIds(conversation));
+        Tenant tenant = conversation.getTenantId() == null
+                ? null
+                : tenantMapper.selectById(conversation.getTenantId());
+        boolean active = isTenantActive(tenant) && isActive(tenantParticipant(conversation, userById));
+        return new ConversationFacts(
+                ConversationType.PLATFORM,
+                conversation.getParticipantAId(),
+                conversation.getParticipantBId(),
+                null,
+                null,
+                null,
+                active,
+                active);
+    }
+
+    /**
      * 用已批量加载的数据构造一条会话事实。
      *
      * @param conversation   会话
@@ -161,10 +198,12 @@ public class ConversationFactsLoader {
      * @param userById       用户映射
      * @param teamById       团队映射
      * @param supervisorIds  管理至少一个团队的用户 ID 集合
+     * @param tenantById     租户映射，仅 PLATFORM 会话使用
      * @return 判定事实
      */
     private ConversationFacts build(Conversation conversation, Map<Long, Ticket> ticketById,
-            Map<Long, SysUser> userById, Map<Long, Team> teamById, Set<Long> supervisorIds) {
+            Map<Long, SysUser> userById, Map<Long, Team> teamById, Set<Long> supervisorIds,
+            Map<Long, Tenant> tenantById) {
         ConversationType type = ConversationType.valueOf(conversation.getType());
         if (type == ConversationType.TICKET) {
             Ticket ticket = ticketById.get(conversation.getTicketId());
@@ -177,6 +216,22 @@ public class ConversationFactsLoader {
                     ticket == null ? null : TicketStatus.from(ticket.getStatus()),
                     true,
                     true);
+        }
+        if (type == ConversationType.PLATFORM) {
+            Tenant tenant = conversation.getTenantId() == null
+                    ? null
+                    : tenantById.get(conversation.getTenantId());
+            boolean active = isTenantActive(tenant)
+                    && isActive(tenantParticipant(conversation, userById));
+            return new ConversationFacts(
+                    ConversationType.PLATFORM,
+                    conversation.getParticipantAId(),
+                    conversation.getParticipantBId(),
+                    null,
+                    null,
+                    null,
+                    active,
+                    active);
         }
         SysUser first = userById.get(conversation.getParticipantAId());
         SysUser second = userById.get(conversation.getParticipantBId());
@@ -192,6 +247,53 @@ public class ConversationFactsLoader {
                 null,
                 active,
                 relationValid);
+    }
+
+    /**
+     * 取平台会话中属于当前租户的一方（企业联系人）。
+     *
+     * <p>
+     * 当前租户的账号查询天然只会返回本租户那一方，另一方（平台管理员）在映射里必然缺失。
+     * </p>
+     *
+     * @param conversation 平台会话
+     * @param userById     用户映射
+     * @return 企业联系人账号，查不到时为 null
+     */
+    private SysUser tenantParticipant(Conversation conversation, Map<Long, SysUser> userById) {
+        SysUser first = userById.get(conversation.getParticipantAId());
+        return first != null ? first : userById.get(conversation.getParticipantBId());
+    }
+
+    /**
+     * 取会话两名参与方的 ID 集合。
+     *
+     * @param conversation 会话
+     * @return 参与方 ID 集合，不会为空
+     */
+    private Set<Long> participantIds(Conversation conversation) {
+        return Stream.of(conversation.getParticipantAId(), conversation.getParticipantBId())
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    /**
+     * 批量加载平台会话所属租户。
+     *
+     * @param conversations 当前页会话
+     * @return 租户 ID 到租户实体的映射；没有平台会话时返回空 Map
+     */
+    private Map<Long, Tenant> loadTenants(List<Conversation> conversations) {
+        Set<Long> tenantIds = conversations.stream()
+                .filter(item -> ConversationType.PLATFORM.name().equals(item.getType()))
+                .map(Conversation::getTenantId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (tenantIds.isEmpty()) {
+            return Map.of();
+        }
+        return tenantMapper.selectByIds(tenantIds).stream()
+                .collect(Collectors.toMap(Tenant::getId, item -> item));
     }
 
     /**
@@ -267,5 +369,15 @@ public class ConversationFactsLoader {
      */
     private boolean isActive(SysUser user) {
         return user != null && Integer.valueOf(1).equals(user.getStatus());
+    }
+
+    /**
+     * 判断租户是否处于启用状态。
+     *
+     * @param tenant 租户，可为 null
+     * @return true 表示存在且 status=ACTIVE
+     */
+    private boolean isTenantActive(Tenant tenant) {
+        return tenant != null && TenantResolver.STATUS_ACTIVE.equals(tenant.getStatus());
     }
 }

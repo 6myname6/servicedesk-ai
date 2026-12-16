@@ -29,11 +29,22 @@ class ConversationKeysTest {
   }
 
   @Test
+  @DisplayName("平台键：前缀独立于直聊，重复发起得到同一个键")
+  void shouldBuildSamePlatformKeyRegardlessOfOrder() {
+    assertThat(ConversationKeys.ofPlatform(1L, 8L)).isEqualTo("P:1:8");
+    assertThat(ConversationKeys.ofPlatform(8L, 1L)).isEqualTo("P:1:8");
+    assertThat(ConversationKeys.ofPlatform(1L, 8L))
+        .isNotEqualTo(ConversationKeys.ofDirect(1L, 8L));
+  }
+
+  @Test
   @DisplayName("缺少 ID：快速失败，不生成半截键")
   void shouldRejectNullIds() {
     assertThatThrownBy(() -> ConversationKeys.ofTicket(null, 2L))
         .isInstanceOf(NullPointerException.class);
     assertThatThrownBy(() -> ConversationKeys.ofDirect(2L, null))
+        .isInstanceOf(NullPointerException.class);
+    assertThatThrownBy(() -> ConversationKeys.ofPlatform(null, 2L))
         .isInstanceOf(NullPointerException.class);
   }
 }

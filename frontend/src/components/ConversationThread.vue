@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
-import { conversationApi } from '@/api/conversations'
+import { conversationApi, platformConversationApi } from '@/api/conversations'
 import { uploadFile } from '@/api/files'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationsStore } from '@/stores/notifications'
@@ -12,14 +12,16 @@ import { formatShortDateTime } from '@/utils/format'
  * 私信消息面板。
  *
  * <p>消息中心与会话窗口共用本组件：传 {@code conversationId} 时走会话接口，
- * 只传 {@code ticketId} 时走工单私信入口。窗口打开期间每 15 秒轮询一次最新消息，
- * 组件销毁即停止（开发文档 P-15 / 7.23.2）。</p>
+ * 只传 {@code ticketId} 时走工单私信入口，传 {@code platform} 时改走平台会话接口。
+ * 窗口打开期间每 15 秒轮询一次最新消息，组件销毁即停止（开发文档 P-15 / 7.23.2）。</p>
  */
 const props = defineProps({
   /** 会话 ID；与 ticketId 二选一，优先使用。 */
   conversationId: { type: Number, default: null },
   /** 工单 ID；工单详情入口未拿到会话 ID 时使用。 */
   ticketId: { type: Number, default: null },
+  /** 平台会话：改走 `/platform/conversations`，消息结构与能力与企业侧一致。 */
+  platform: { type: Boolean, default: false },
   /** 是否只读：只读时保留历史，禁用输入框。 */
   readonly: { type: Boolean, default: false },
   /** 只读原因，展示在输入框位置。 */
@@ -118,6 +120,9 @@ function compareMessage(left, right) {
  */
 function requestPage(targetPage, config = {}) {
   const params = { page: targetPage, size: PAGE_SIZE }
+  if (props.platform) {
+    return platformConversationApi.pageMessages(props.conversationId, params, config)
+  }
   return props.conversationId
     ? conversationApi.pageMessages(props.conversationId, params, config)
     : conversationApi.pageTicketMessages(props.ticketId, params, config)
@@ -130,6 +135,9 @@ function requestPage(targetPage, config = {}) {
  * @returns {Promise<object>} 已落库的消息
  */
 function requestSend(payload) {
+  if (props.platform) {
+    return platformConversationApi.sendMessage(props.conversationId, payload)
+  }
   return props.conversationId
     ? conversationApi.sendMessage(props.conversationId, payload)
     : conversationApi.sendTicketMessage(props.ticketId, payload)
@@ -369,7 +377,11 @@ async function markVisibleRead() {
   }
   markingRead = true
   try {
-    await conversationApi.markRead(conversationId, last.id)
+    if (props.platform) {
+      await platformConversationApi.markRead(conversationId, last.id)
+    } else {
+      await conversationApi.markRead(conversationId, last.id)
+    }
     lastMarkedMessageId = last.id
     notifications.markReadLocal(conversationId)
     emit('read', { conversationId, lastMessageId: last.id })

@@ -1,5 +1,6 @@
 package com.servicedesk.mapper;
 
+import java.util.Collection;
 import java.util.List;
 
 import org.apache.ibatis.annotations.Insert;
@@ -77,4 +78,45 @@ public interface SysUserMapper extends BaseMapper<SysUser> {
             </script>
             """)
     List<TenantUserCount> countUsersByTenantIds(@Param("tenantIds") List<Long> tenantIds);
+
+    /**
+     * 跨租户按 ID 批量查询账号，仅供会话参与方展示使用。
+     *
+     * <p>
+     * 平台会话的两名参与方分属平台租户与企业租户，租户内查询必然取不到另一方，
+     * 导致对方姓名与消息发送者姓名缺失。因此这里跳过租户注入，按用户 ID 取回展示信息；
+     * 只用于「把已有会话的参与方 ID 翻译成姓名」，不得用于任何数据范围判定。
+     * </p>
+     *
+     * @param userIds 用户 ID 集合，调用方保证非空
+     * @return 命中的账号，顺序不保证
+     */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("""
+            <script>
+            SELECT id, tenant_id, username, display_name, role, team_id, status
+            FROM sys_user
+            WHERE id IN
+            <foreach collection='userIds' item='id' open='(' separator=',' close=')'>#{id}</foreach>
+            </script>
+            """)
+    List<SysUser> selectByIdsAcrossTenants(@Param("userIds") Collection<Long> userIds);
+
+    /**
+     * 查询平台侧的企业对接账号：平台租户中 {@code id} 最小的启用平台管理员。
+     *
+     * <p>
+     * 企业侧发起平台会话时使用（开发文档 7.23.7）。企业租户的上下文里查不到平台账号，
+     * 因此跳过租户注入，并用 {@code tenant.type = 'PLATFORM'} 把范围钉死在平台租户，
+     * 避免误命中任何企业租户内的同名角色数据。
+     * </p>
+     *
+     * @return 平台管理员账号，平台管理员全部停用或不存在时为 null
+     */
+    @InterceptorIgnore(tenantLine = "true")
+    @Select("SELECT u.id, u.tenant_id, u.username, u.display_name, u.role, u.team_id, u.status "
+            + "FROM sys_user u JOIN tenant t ON t.id = u.tenant_id "
+            + "WHERE u.role = 'PLATFORM_ADMIN' AND t.type = 'PLATFORM' AND u.status = 1 "
+            + "ORDER BY u.id ASC LIMIT 1")
+    SysUser selectFirstPlatformAdmin();
 }

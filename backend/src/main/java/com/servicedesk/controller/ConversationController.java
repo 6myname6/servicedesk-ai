@@ -11,6 +11,7 @@ import com.servicedesk.service.ConversationDirectService;
 import com.servicedesk.service.ConversationQueryService;
 import com.servicedesk.service.ConversationService;
 import com.servicedesk.service.ConversationUnreadService;
+import com.servicedesk.service.PlatformConversationService;
 import com.servicedesk.vo.ContactVO;
 import com.servicedesk.vo.ConversationMessageVO;
 import com.servicedesk.vo.ConversationVO;
@@ -58,6 +59,9 @@ public class ConversationController {
 
     /** 未读服务。 */
     private final ConversationUnreadService conversationUnreadService;
+
+    /** 平台会话服务，企业侧发起入口使用。 */
+    private final PlatformConversationService platformConversationService;
 
     /**
      * 查询当前用户的未读汇总，对应接口文档 3.13。
@@ -152,5 +156,18 @@ public class ConversationController {
             @Valid @RequestBody ConversationDirectRequest request) {
         log.debug("收到发起直聊请求, targetUserId={}", request.getTargetUserId());
         return Result.success(conversationDirectService.startDirect(request));
+    }
+
+    /**
+     * 企业侧发起或获取平台会话，对应接口文档 3.17。
+     *
+     * <p>只有企业联系人（租户首个管理员）可调用，对方固定为平台管理员，不需要入参。</p>
+     *
+     * @return 会话视图
+     */
+    @PostMapping("/platform")
+    public Result<ConversationVO> startPlatform() {
+        log.debug("收到企业侧发起平台会话请求");
+        return Result.success(platformConversationService.startByTenant());
     }
 }

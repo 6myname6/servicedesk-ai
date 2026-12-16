@@ -18,9 +18,11 @@ import java.time.LocalDateTime;
  * </p>
  *
  * <p>
- * 两类会话共用本表：{@code TICKET} 绑定工单与接单工程师快照，{@code DIRECT} 只记录两名参与方。
+ * 三类会话共用本表：{@code TICKET} 绑定工单与接单工程师快照，{@code DIRECT} 只记录两名参与方，
+ * {@code PLATFORM} 记录平台管理员与企业联系人且归属企业租户。
  * {@link #conversationKey} 是唯一键并承载幂等：工单会话为 {@code T:{ticketId}:{assigneeId}}，
- * 直聊会话为 {@code D:{minUserId}:{maxUserId}}，并发重复创建由唯一索引兜底。
+ * 直聊会话为 {@code D:{minUserId}:{maxUserId}}，平台会话为 {@code P:{minUserId}:{maxUserId}}，
+ * 并发重复创建由唯一索引兜底。
  * </p>
  *
  * <p>
@@ -39,16 +41,16 @@ public class Conversation {
   /** 所属租户 ID，逻辑外键 tenant.id；由租户拦截器自动注入，客户端不可写入。 */
   private Long tenantId;
 
-  /** 会话类型：TICKET / DIRECT，取值见 {@code ConversationType}。 */
+  /** 会话类型：TICKET / DIRECT / PLATFORM，取值见 {@code ConversationType}。 */
   private String type;
 
-  /** 会话唯一键：T:{ticketId}:{assigneeId} 或 D:{minUserId}:{maxUserId}。 */
+  /** 会话唯一键：T:{ticketId}:{assigneeId}、D:{minUserId}:{maxUserId} 或 P:{minUserId}:{maxUserId}。 */
   private String conversationKey;
 
-  /** 工单 ID，逻辑外键 ticket.id；DIRECT 会话为 null。 */
+  /** 工单 ID，逻辑外键 ticket.id；DIRECT / PLATFORM 会话为 null。 */
   private Long ticketId;
 
-  /** 工单私信创建时的接单工程师快照，逻辑外键 sys_user.id；DIRECT 会话为 null。 */
+  /** 工单私信创建时的接单工程师快照，逻辑外键 sys_user.id；DIRECT / PLATFORM 会话为 null。 */
   private Long ticketAssigneeId;
 
   /** 参与方 A（较小用户 ID），逻辑外键 sys_user.id。 */

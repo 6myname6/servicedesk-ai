@@ -64,6 +64,13 @@ class ConversationFactsTest {
     assertTrue(directFacts(false, false).isReadOnly());
   }
 
+  @Test
+  @DisplayName("平台会话：租户启用且联系人可用时可写，否则只读")
+  void platformReadOnly() {
+    assertFalse(platformFacts(true).isReadOnly());
+    assertTrue(platformFacts(false).isReadOnly());
+  }
+
   /**
    * 构造工单会话事实。
    *
@@ -87,5 +94,16 @@ class ConversationFactsTest {
   private ConversationFacts directFacts(boolean active, boolean relationValid) {
     return new ConversationFacts(ConversationType.DIRECT, 2L, 3L,
         null, null, null, active, relationValid);
+  }
+
+  /**
+   * 构造平台会话事实。
+   *
+   * @param active 租户启用且企业联系人可用
+   * @return 参与方固定为平台管理员 1 与企业联系人 8 的平台会话事实
+   */
+  private ConversationFacts platformFacts(boolean active) {
+    return new ConversationFacts(ConversationType.PLATFORM, 1L, 8L,
+        null, null, null, active, active);
   }
 }

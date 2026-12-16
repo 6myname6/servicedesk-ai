@@ -41,6 +41,9 @@ public class RoleInterceptor implements HandlerInterceptor {
     /** 账号自身操作路径前缀：平台账号也需要查看自己、登出与改密，不属于租户业务接口。 */
     private static final String ACCOUNT_PATH_PREFIX = "/auth/";
 
+    /** 文件路径前缀：平台会话的图片消息与租户内共用同一个上传入口。 */
+    private static final String FILE_PATH_PREFIX = "/files";
+
     /**
      * 请求进入前校验角色。
      *
@@ -69,7 +72,10 @@ public class RoleInterceptor implements HandlerInterceptor {
         Role current = Role.from(user.role());
         boolean platformApi = path.startsWith(PLATFORM_PATH_PREFIX);
         boolean accountApi = path.startsWith(ACCOUNT_PATH_PREFIX);
-        if (current == Role.PLATFORM_ADMIN && !platformApi && !accountApi) {
+        // 上传/删除文件不区分平台与租户：平台会话同样支持图片消息（开发文档 7.23.7），
+        // 文件归属上传者所在租户，对方只按 COS 公网地址渲染，不产生跨租户数据读取
+        boolean fileApi = path.startsWith(FILE_PATH_PREFIX);
+        if (current == Role.PLATFORM_ADMIN && !platformApi && !accountApi && !fileApi) {
             log.warn("平台账号访问租户业务接口被拒绝，uri={}，userId={}", path, user.id());
             throw new BusinessException(403, "平台账号不能访问租户业务接口");
         }

@@ -75,6 +75,24 @@ public class ConversationWriter {
     }
 
     /**
+     * 查找或创建平台会话。
+     *
+     * <p>
+     * 调用方必须已把租户上下文切到企业租户：会话与后续消息都归属企业租户，
+     * 平台上下文插入会把 {@code tenant_id} 写成平台租户，企业侧将完全看不到这条会话。
+     * </p>
+     *
+     * @param platformUser 平台管理员账号
+     * @param tenantUser   企业联系人账号（租户首个管理员）
+     * @return 已存在的或新建的会话
+     */
+    public Conversation getOrCreatePlatform(SysUser platformUser, SysUser tenantUser) {
+        String key = ConversationKeys.ofPlatform(platformUser.getId(), tenantUser.getId());
+        return getOrCreate(key, () -> newConversation(ConversationType.PLATFORM, key,
+                platformUser.getId(), tenantUser.getId(), null, null));
+    }
+
+    /**
      * 按唯一键查询会话。
      *
      * @param key 会话唯一键

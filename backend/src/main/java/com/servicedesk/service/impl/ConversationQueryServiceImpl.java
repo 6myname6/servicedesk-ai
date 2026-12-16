@@ -37,6 +37,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -118,7 +119,7 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
         Set<Long> peerIds = records.stream()
                 .map(item -> peerIdOf(item, currentUserId))
                 .collect(Collectors.toSet());
-        Map<Long, SysUser> peers = loadUsers(peerIds);
+        Map<Long, SysUser> peers = loadConversationPeers(records, currentUserId, peerIds);
         Set<Long> ticketIds = records.stream()
                 .filter(item -> ConversationType.TICKET.name().equals(item.getType()))
                 .map(Conversation::getTicketId)
@@ -205,7 +206,10 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
                 addTeamEngineers(contacts, directPeers, conversationIds, operator.id());
                 addAdmins(contacts, directPeers, conversationIds, operator.id());
             }
-            case ADMIN -> addTeamSupervisors(contacts, directPeers, conversationIds, operator.id());
+            case ADMIN -> {
+                addTeamSupervisors(contacts, directPeers, conversationIds, operator.id());
+                addPlatformContact(contacts, conversationIds, operator.id());
+            }
         }
         return contacts;
     }
@@ -226,7 +230,8 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
                         .orderByDesc(ConversationMessage::getCreatedAt)
                         .orderByDesc(ConversationMessage::getId));
         return assembler.toMessagePage(result, conversation.getTicketId(),
-                loadSenderNames(result.getRecords()));
+                loadSenderNames(result.getRecords(),
+                        ConversationType.PLATFORM.name().equals(conversation.getType())));
     }
 
     /**
@@ -257,18 +262,69 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
     /**
      * 批量加载消息发送者姓名。
      *
-     * @param messages 消息列表
+     * @param messages    消息列表
+     * @param crossTenant 是否允许跨租户补名：平台会话的发送者可能属于平台租户
      * @return 用户 ID 到显示名的映射
      */
-    private Map<Long, String> loadSenderNames(List<ConversationMessage> messages) {
+    private Map<Long, String> loadSenderNames(List<ConversationMessage> messages,
+            boolean crossTenant) {
         if (messages.isEmpty()) {
             return Map.of();
         }
         Set<Long> senderIds = messages.stream()
                 .map(ConversationMessage::getSenderId)
                 .collect(Collectors.toSet());
-        return loadUsers(senderIds).values().stream()
+        Map<Long, SysUser> senders = new HashMap<>(loadUsers(senderIds));
+        fillAcrossTenants(senders, senderIds, crossTenant);
+        return senders.values().stream()
                 .collect(Collectors.toMap(SysUser::getId, SysUser::getDisplayName));
+    }
+
+    /**
+     * 批量加载会话列表中的对方账号。
+     *
+     * <p>
+     * 平台会话的对方（平台管理员）不在当前企业租户下，租户内查询必然取不到，
+     * 只在平台会话上按用户 ID 跨租户补一次展示名，其余会话仍走租户内查询。
+     * </p>
+     *
+     * @param conversations  当前页会话
+     * @param currentUserId  当前用户 ID
+     * @param peerIds        全部对方用户 ID
+     * @return 用户 ID 到账号的映射
+     */
+    private Map<Long, SysUser> loadConversationPeers(List<Conversation> conversations,
+            Long currentUserId, Set<Long> peerIds) {
+        Map<Long, SysUser> peers = new HashMap<>(loadUsers(peerIds));
+        Set<Long> platformPeerIds = conversations.stream()
+                .filter(item -> ConversationType.PLATFORM.name().equals(item.getType()))
+                .map(item -> peerIdOf(item, currentUserId))
+                .filter(id -> !peers.containsKey(id))
+                .collect(Collectors.toSet());
+        fillAcrossTenants(peers, platformPeerIds, true);
+        return peers;
+    }
+
+    /**
+     * 把租户内查不到的账号按跨租户查询补齐。
+     *
+     * @param target    已有的用户映射，原地补写
+     * @param userIds   需要的用户 ID 集合
+     * @param crossTenant true 表示允许跨租户补名
+     */
+    private void fillAcrossTenants(Map<Long, SysUser> target, Set<Long> userIds,
+            boolean crossTenant) {
+        if (!crossTenant || userIds.isEmpty()) {
+            return;
+        }
+        Set<Long> missing = userIds.stream()
+                .filter(id -> id != null && !target.containsKey(id))
+                .collect(Collectors.toSet());
+        if (missing.isEmpty()) {
+            return;
+        }
+        sysUserMapper.selectByIdsAcrossTenants(missing)
+                .forEach(user -> target.put(user.getId(), user));
     }
 
     /**
@@ -392,6 +448,49 @@ public class ConversationQueryServiceImpl implements ConversationQueryService {
         for (SysUser admin : admins) {
             addDirect(contacts, directPeers, admin, null, conversationIds, userId);
         }
+    }
+
+    /**
+     * 管理员添加平台管理员联系人。
+     *
+     * <p>
+     * 只有企业联系人（租户首个 ADMIN）能主动联系平台，其余管理员不出现该入口；
+     * 平台管理员账号属于平台租户，需按用户 ID 跨租户取展示名（开发文档 7.23.7）。
+     * </p>
+     *
+     * @param contacts        结果列表
+     * @param conversationIds 已有会话映射
+     * @param userId          当前用户 ID
+     */
+    private void addPlatformContact(List<ContactVO> contacts, Map<String, Long> conversationIds,
+            Long userId) {
+        SysUser contact = firstAdmin();
+        if (contact == null || !Objects.equals(contact.getId(), userId)) {
+            return;
+        }
+        SysUser platformAdmin = sysUserMapper.selectFirstPlatformAdmin();
+        if (platformAdmin == null) {
+            return;
+        }
+        Long conversationId = conversationIds.get(
+                ConversationKeys.ofPlatform(platformAdmin.getId(), userId));
+        contacts.add(assembler.toContactVO(ConversationType.PLATFORM.name(), platformAdmin, null,
+                null, conversationId));
+    }
+
+    /**
+     * 查询当前租户的首个管理员（企业联系人）。
+     *
+     * @return 企业联系人账号，租户内没有管理员时为 null
+     */
+    private SysUser firstAdmin() {
+        return sysUserMapper.selectList(new LambdaQueryWrapper<SysUser>()
+                        .eq(SysUser::getRole, Role.ADMIN.name())
+                        .orderByAsc(SysUser::getId)
+                        .last("LIMIT 1"))
+                .stream()
+                .findFirst()
+                .orElse(null);
     }
 
     /**

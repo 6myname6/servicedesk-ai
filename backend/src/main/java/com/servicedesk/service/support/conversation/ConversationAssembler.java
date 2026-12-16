@@ -100,9 +100,9 @@ public class ConversationAssembler {
     /**
      * 装配可联系人。
      *
-     * @param kind           联系人类型：TICKET / DIRECT
+     * @param kind           联系人类型：TICKET / DIRECT / PLATFORM
      * @param peer           对方账号
-     * @param ticket         关联工单，DIRECT 项为 null
+     * @param ticket         关联工单，DIRECT / PLATFORM 项为 null
      * @param teamName       对方团队名，无团队为 null
      * @param conversationId 已有会话 ID，未建会话为 null
      * @return 可联系人视图

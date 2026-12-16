@@ -120,6 +120,18 @@ const routes = [
         meta: { title: 'SLA 策略', roles: ['ADMIN'] }
       },
       {
+        path: 'platform/tenants',
+        name: 'platform-tenants',
+        component: () => import('@/views/platform/TenantListView.vue'),
+        meta: { title: '租户管理', roles: ['PLATFORM_ADMIN'] }
+      },
+      {
+        path: 'platform/messages',
+        name: 'platform-messages',
+        component: () => import('@/views/platform/PlatformMessagesView.vue'),
+        meta: { title: '平台消息', roles: ['PLATFORM_ADMIN'] }
+      },
+      {
         path: '403',
         name: 'forbidden',
         component: () => import('@/views/ForbiddenView.vue'),
@@ -159,6 +171,17 @@ router.beforeEach(async (to) => {
       auth.clear()
       return { path: '/login', query: { redirect: to.fullPath } }
     }
+  }
+
+  // 平台管理员只管理租户生命周期，业务页面全部不可用；租户角色也不能进平台页面
+  const isPlatformAdmin = auth.role === 'PLATFORM_ADMIN'
+  const isPlatformPath = to.path.startsWith('/platform/')
+  const isAccountPath = to.path === '/profile' || to.path === '/403'
+  if (isPlatformAdmin && !isPlatformPath && !isAccountPath) {
+    return { path: '/platform/tenants' }
+  }
+  if (!isPlatformAdmin && isPlatformPath) {
+    return { path: '/403' }
   }
 
   const roles = to.meta.roles

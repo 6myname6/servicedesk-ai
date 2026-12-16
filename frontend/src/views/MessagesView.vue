@@ -268,6 +268,11 @@ const ticketContacts = computed(() => filteredContacts.value.filter((item) => it
 /** 组织直聊联系人。 */
 const directContacts = computed(() => filteredContacts.value.filter((item) => item.kind === 'DIRECT'))
 
+/** 平台联系人：只有企业联系人才会出现。 */
+const platformContacts = computed(() =>
+  filteredContacts.value.filter((item) => item.kind === 'PLATFORM')
+)
+
 /**
  * 可联系人的唯一键，用于按钮级 loading。
  *
@@ -291,7 +296,11 @@ async function openContact(contact) {
     return
   }
   try {
-    if (contact.kind === 'DIRECT' && !contact.conversationId) {
+    if (contact.kind === 'PLATFORM' && !contact.conversationId) {
+      contactsDialog.startingKey = contactKey(contact)
+      const created = await conversationApi.startPlatform()
+      selectConversation(created)
+    } else if (contact.kind === 'DIRECT' && !contact.conversationId) {
       contactsDialog.startingKey = contactKey(contact)
       const created = await conversationApi.startDirect(contact.userId)
       selectConversation(created)
@@ -322,7 +331,7 @@ async function openContact(contact) {
           peerName: contact.displayName,
           peerRole: contact.role,
           ticketNo: null,
-          type: 'DIRECT',
+          type: contact.kind,
           readonly: false
         }
       }
@@ -471,6 +480,9 @@ onBeforeUnmount(() => {
                   <template v-if="conversation.type === 'TICKET'">
                     工单 {{ conversation.ticketNo || '—' }} · {{ roleLabel(conversation.peerRole) }}
                   </template>
+                  <template v-else-if="conversation.type === 'PLATFORM'">
+                    平台管理员 · 官方会话
+                  </template>
                   <template v-else>
                     {{ teamLabel(conversation.peerId, conversation.peerRole) }}
                   </template>
@@ -508,6 +520,9 @@ onBeforeUnmount(() => {
                       {{ active.ticketNo || active.ticketId }}
                     </router-link>
                     <span v-else>—</span>
+                  </template>
+                  <template v-else-if="active.type === 'PLATFORM'">
+                    平台官方会话
                   </template>
                   <template v-else>
                     {{ teamLabel(active.peerId, active.peerRole) }}
@@ -604,6 +619,31 @@ onBeforeUnmount(() => {
               <span class="contact__action">
                 <template v-if="contactsDialog.startingKey === contactKey(contact)">创建中…</template>
                 <template v-else>{{ contact.conversationId ? '继续会话' : '发起私信' }}</template>
+                <el-icon><ArrowRight /></el-icon>
+              </span>
+            </button>
+          </section>
+
+          <section v-if="platformContacts.length" class="contact-group">
+            <h4 class="contact-group__title">平台</h4>
+            <button
+              v-for="contact in platformContacts"
+              :key="contactKey(contact)"
+              type="button"
+              class="contact"
+              :disabled="Boolean(contactsDialog.startingKey)"
+              @click="openContact(contact)"
+            >
+              <span class="contact__avatar contact__avatar--platform">
+                {{ initial(contact.displayName) }}
+              </span>
+              <span class="contact__main">
+                <strong>{{ contact.displayName }}</strong>
+                <em>{{ roleLabel(contact.role) }} · 开通与续约问题可直接联系</em>
+              </span>
+              <span class="contact__action">
+                <template v-if="contactsDialog.startingKey === contactKey(contact)">创建中…</template>
+                <template v-else>{{ contact.conversationId ? '继续会话' : '发起会话' }}</template>
                 <el-icon><ArrowRight /></el-icon>
               </span>
             </button>
@@ -971,6 +1011,11 @@ onBeforeUnmount(() => {
 
 .contact__avatar--direct {
   background: linear-gradient(135deg, #19c6b4, #0f8f86);
+  color: #fff;
+}
+
+.contact__avatar--platform {
+  background: linear-gradient(135deg, #5b7cfa, #3f5ee0);
   color: #fff;
 }
 
