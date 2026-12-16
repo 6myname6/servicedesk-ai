@@ -1,20 +1,25 @@
 <script setup>
-import { reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Lock, User } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { Lock, Message, OfficeBuilding, User } from '@element-plus/icons-vue'
 
+import { sendEmailCode } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
 
-/** 演示账号，密码为种子数据统一口令；仅用于本地演示环境。 */
+/** 演示账号：当前开发库只预置平台租户，企业账号由平台开通后使用。 */
 const DEMO_ACCOUNTS = [
-  { username: 'admin', label: '管理员' },
-  { username: 'sup1', label: '主管' },
-  { username: 'eng1', label: '工程师' },
-  { username: 'rep1', label: '报修人' }
+  { tenantCode: 'platform', username: 'admin', label: '平台管理员' }
 ]
 
-/** 演示账号统一密码，与 backend/sql/seed/seed_demo_data.sql 保持一致。 */
+/** 演示账号统一密码，与 backend/sql/V16__seed_platform.sql 保持一致。 */
 const DEMO_PASSWORD = 'Sd123456'
+
+/** 验证码倒计时兜底秒数，后端响应会覆盖。 */
+const COUNTDOWN_SECONDS = 60
+
+/** 企业编码格式，与后端 TenantCreateRequest 一致。 */
+const TENANT_CODE_PATTERN = /^[a-z0-9-]{3,32}$/
 
 const route = useRoute()
 const router = useRouter()
@@ -22,31 +27,104 @@ const auth = useAuthStore()
 
 const formRef = ref(null)
 const loading = ref(false)
+const sending = ref(false)
 const errorMessage = ref('')
+const loginMode = ref('password')
+const countdown = ref(0)
+let countdownTimer = null
 
 const form = reactive({
+  tenantCode: '',
   // 注册页跳回时会带上 username，直接回填省去重复输入
   username: typeof route.query.username === 'string' ? route.query.username : '',
-  password: ''
+  password: '',
+  email: '',
+  code: ''
 })
 
-/** 表单校验规则：只校验必填，长度口径交给后端，避免前后端提示不一致。 */
 const rules = {
+  tenantCode: [
+    { required: true, message: '请输入企业编码', trigger: 'blur' },
+    { pattern: TENANT_CODE_PATTERN, message: '企业编码为 3-32 位小写字母、数字或短横线', trigger: 'blur' }
+  ],
   username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }]
+  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  email: [
+    { required: true, message: '请输入邮箱', trigger: 'blur' },
+    { type: 'email', message: '邮箱格式不正确', trigger: 'blur' }
+  ],
+  code: [
+    { required: true, message: '请输入验证码', trigger: 'blur' },
+    { pattern: /^\d{6}$/, message: '验证码为 6 位数字', trigger: 'blur' }
+  ]
+}
+
+/** 登录按钮文案随模式变化。 */
+const submitText = computed(() => {
+  if (loading.value) {
+    return '登录中…'
+  }
+  return loginMode.value === 'password' ? '登录' : '验证码登录'
+})
+
+/** 清空倒计时。 */
+function stopCountdown() {
+  if (countdownTimer) {
+    window.clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+}
+
+/** 发送邮箱登录验证码。 */
+async function sendLoginCode() {
+  if (countdown.value > 0 || sending.value) {
+    return
+  }
+  const valid = await formRef.value
+    ?.validateField(['tenantCode', 'email'])
+    .then(() => true)
+    .catch(() => false)
+  if (!valid) {
+    return
+  }
+
+  sending.value = true
+  try {
+    const data = await sendEmailCode({
+      tenantCode: form.tenantCode.trim(),
+      email: form.email.trim(),
+      scene: 'LOGIN'
+    })
+    ElMessage.success('验证码已发送，5 分钟内有效')
+    countdown.value = data?.cooldownSeconds || COUNTDOWN_SECONDS
+    stopCountdown()
+    countdownTimer = window.setInterval(() => {
+      countdown.value -= 1
+      if (countdown.value <= 0) {
+        stopCountdown()
+      }
+    }, 1000)
+  } catch (error) {
+    errorMessage.value = error.message || '验证码发送失败'
+  } finally {
+    sending.value = false
+  }
 }
 
 /**
  * 提交登录。
  *
- * <p>成功后按开发文档 P-01 的跳转规则落地：管理员/主管进工作台，
- * 工程师与报修人进工单列表；若来自被拦截的页面则优先回原页面。</p>
+ * <p>平台管理员只管理租户生命周期，登录后进入租户管理；
+ * 租户内角色按角色分别进工作台或工单列表。</p>
  */
 async function submit() {
   if (loading.value) {
     return
   }
-  const valid = await formRef.value?.validate().catch(() => false)
+  const fields = loginMode.value === 'password'
+    ? ['tenantCode', 'username', 'password']
+    : ['tenantCode', 'email', 'code']
+  const valid = await formRef.value?.validateField(fields).then(() => true).catch(() => false)
   if (!valid) {
     return
   }
@@ -54,12 +132,32 @@ async function submit() {
   loading.value = true
   errorMessage.value = ''
   try {
-    const user = await auth.login({ username: form.username.trim(), password: form.password })
+    const user = loginMode.value === 'password'
+      ? await auth.login({
+          tenantCode: form.tenantCode.trim(),
+          username: form.username.trim(),
+          password: form.password
+        })
+      : await auth.emailLogin({
+          tenantCode: form.tenantCode.trim(),
+          email: form.email.trim(),
+          code: form.code.trim()
+        })
     const redirect = route.query.redirect
-    const fallback = ['ADMIN', 'SUPERVISOR'].includes(user.role) ? '/dashboard' : '/tickets'
-    router.replace(typeof redirect === 'string' && redirect.startsWith('/') ? redirect : fallback)
+    const fallback = user.role === 'PLATFORM_ADMIN'
+      ? '/platform/tenants'
+      : (['ADMIN', 'SUPERVISOR'].includes(user.role) ? '/dashboard' : '/tickets')
+    const canUseRedirect = typeof redirect === 'string' && redirect.startsWith('/')
+      && (user.role !== 'PLATFORM_ADMIN' || redirect.startsWith('/platform/'))
+    router.replace(canUseRedirect ? redirect : fallback)
   } catch (error) {
-    errorMessage.value = error.code === 401 ? '用户名或密码错误' : error.message || '服务暂不可用'
+    if (error.code === 401) {
+      errorMessage.value = loginMode.value === 'password'
+        ? '企业编码或账号密码错误'
+        : '企业编码或邮箱验证码错误'
+    } else {
+      errorMessage.value = error.message || '服务暂不可用'
+    }
   } finally {
     loading.value = false
   }
@@ -68,13 +166,17 @@ async function submit() {
 /**
  * 点击演示账号时回填表单。
  *
- * @param {string} username 账号
+ * @param {{tenantCode: string, username: string}} account 演示账号
  */
-function fillDemo(username) {
-  form.username = username
+function fillDemo(account) {
+  loginMode.value = 'password'
+  form.tenantCode = account.tenantCode
+  form.username = account.username
   form.password = DEMO_PASSWORD
   errorMessage.value = ''
 }
+
+onBeforeUnmount(stopCountdown)
 </script>
 
 <template>
@@ -143,29 +245,78 @@ function fillDemo(username) {
           label-position="top"
           @submit.prevent="submit"
         >
-          <el-form-item label="用户名" prop="username">
+          <el-form-item label="企业编码" prop="tenantCode">
             <el-input
-              v-model="form.username"
+              v-model="form.tenantCode"
               size="large"
-              placeholder="请输入用户名"
-              autocomplete="username"
-              :prefix-icon="User"
+              placeholder="由平台管理员提供，例如 acme"
+              autocomplete="organization"
+              :prefix-icon="OfficeBuilding"
               @keyup.enter="submit"
             />
           </el-form-item>
 
-          <el-form-item label="密码" prop="password">
-            <el-input
-              v-model="form.password"
-              type="password"
-              size="large"
-              placeholder="请输入密码"
-              autocomplete="current-password"
-              show-password
-              :prefix-icon="Lock"
-              @keyup.enter="submit"
-            />
-          </el-form-item>
+          <el-tabs v-model="loginMode" class="login__tabs">
+            <el-tab-pane label="账号密码" name="password">
+              <el-form-item label="用户名" prop="username">
+                <el-input
+                  v-model="form.username"
+                  size="large"
+                  placeholder="请输入用户名"
+                  autocomplete="username"
+                  :prefix-icon="User"
+                  @keyup.enter="submit"
+                />
+              </el-form-item>
+
+              <el-form-item label="密码" prop="password">
+                <el-input
+                  v-model="form.password"
+                  type="password"
+                  size="large"
+                  placeholder="请输入密码"
+                  autocomplete="current-password"
+                  show-password
+                  :prefix-icon="Lock"
+                  @keyup.enter="submit"
+                />
+              </el-form-item>
+            </el-tab-pane>
+
+            <el-tab-pane label="邮箱验证码" name="email">
+              <el-form-item label="邮箱" prop="email">
+                <el-input
+                  v-model="form.email"
+                  size="large"
+                  placeholder="登录邮箱"
+                  autocomplete="email"
+                  :prefix-icon="Message"
+                />
+              </el-form-item>
+
+              <el-form-item label="验证码" prop="code">
+                <div class="login__code">
+                  <el-input
+                    v-model="form.code"
+                    size="large"
+                    maxlength="6"
+                    placeholder="6 位数字"
+                    autocomplete="one-time-code"
+                    @keyup.enter="submit"
+                  />
+                  <el-button
+                    size="large"
+                    class="login__code-btn"
+                    :loading="sending"
+                    :disabled="countdown > 0"
+                    @click="sendLoginCode"
+                  >
+                    {{ countdown > 0 ? `${countdown} 秒后重发` : '获取验证码' }}
+                  </el-button>
+                </div>
+              </el-form-item>
+            </el-tab-pane>
+          </el-tabs>
 
           <el-button
             type="primary"
@@ -174,7 +325,7 @@ function fillDemo(username) {
             :loading="loading"
             @click="submit"
           >
-            {{ loading ? '登录中…' : '登录' }}
+            {{ submitText }}
           </el-button>
         </el-form>
 
@@ -186,15 +337,18 @@ function fillDemo(username) {
           <div class="login__demo-list">
             <button
               v-for="account in DEMO_ACCOUNTS"
-              :key="account.username"
+              :key="`${account.tenantCode}:${account.username}`"
               type="button"
               class="login__demo-item"
-              @click="fillDemo(account.username)"
+              @click="fillDemo(account)"
             >
-              <strong>{{ account.username }}</strong>
+              <strong>{{ account.tenantCode }} / {{ account.username }}</strong>
               <em>{{ account.label }}</em>
             </button>
           </div>
+          <p class="login__demo-tip">
+            企业账号由平台管理员开通后使用企业编码登录；平台管理员用 platform 编码进入租户管理。
+          </p>
         </div>
 
         <p class="login__register">
@@ -414,10 +568,37 @@ function fillDemo(username) {
   color: var(--sd-text-secondary);
 }
 
+.login__tabs {
+  margin-top: -6px;
+}
+
+.login__tabs :deep(.el-tabs__header) {
+  margin-bottom: 18px;
+}
+
+.login__code {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+}
+
+.login__code-btn {
+  flex-shrink: 0;
+  width: 126px;
+  font-size: 12px;
+}
+
 .login__demo-list {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
+}
+
+.login__demo-tip {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--sd-text-muted);
 }
 
 .login__demo-item {

@@ -1,20 +1,28 @@
 <script setup>
 import { onBeforeUnmount, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Avatar, Lock, Message, User } from '@element-plus/icons-vue'
+import { ElMessage } from 'element-plus'
+import { Avatar, Lock, Message, OfficeBuilding, User } from '@element-plus/icons-vue'
 
-/** 验证码倒计时总秒数，与开发文档 P-12 的 60 秒一致。 */
+import { sendEmailCode } from '@/api/auth'
+import { useAuthStore } from '@/stores/auth'
+
+/** 验证码倒计时兜底秒数，后端响应会覆盖。 */
 const COUNTDOWN_SECONDS = 60
 
 /** 密码规则：8-32 位且同时包含字母与数字。 */
 const PASSWORD_PATTERN = /^(?=.*[A-Za-z])(?=.*\d)[A-Za-z\d\S]{8,32}$/
 
+/** 企业编码格式，与后端 TenantCreateRequest 一致。 */
+const TENANT_CODE_PATTERN = /^[a-z0-9-]{3,32}$/
+
 const router = useRouter()
+const auth = useAuthStore()
 
 const formRef = ref(null)
 const submitting = ref(false)
 const sending = ref(false)
+const errorMessage = ref('')
 
 /** 验证码剩余倒计时，0 表示可再次发送。 */
 const countdown = ref(0)
@@ -24,6 +32,7 @@ let countdownTimer = null
 
 /** 注册表单。 */
 const form = reactive({
+  tenantCode: '',
   email: '',
   code: '',
   username: '',
@@ -52,6 +61,10 @@ function validatePassword(rule, value, callback) {
 
 /** 表单校验规则。 */
 const rules = {
+  tenantCode: [
+    { required: true, message: '请输入企业编码', trigger: 'blur' },
+    { pattern: TENANT_CODE_PATTERN, message: '企业编码为 3-32 位小写字母、数字或短横线', trigger: 'blur' }
+  ],
   email: [
     { required: true, message: '请输入邮箱', trigger: 'blur' },
     { type: 'email', message: '邮箱格式不正确', trigger: 'blur' }
@@ -62,12 +75,12 @@ const rules = {
   ],
   username: [
     { required: true, message: '请输入用户名', trigger: 'blur' },
-    { pattern: /^[a-zA-Z0-9_]{4,20}$/, message: '用户名为 4-20 位字母、数字或下划线', trigger: 'blur' }
+    { pattern: /^[a-zA-Z0-9_]{3,32}$/, message: '用户名为 3-32 位字母、数字或下划线', trigger: 'blur' }
   ],
   password: [{ validator: validatePassword, trigger: 'blur' }],
   displayName: [
     { required: true, message: '请输入姓名', trigger: 'blur' },
-    { max: 20, message: '姓名不能超过 20 位', trigger: 'blur' }
+    { max: 32, message: '姓名不能超过 32 位', trigger: 'blur' }
   ]
 }
 
@@ -79,7 +92,7 @@ function stopCountdown() {
   }
 }
 
-/** 发送邮箱验证码：校验邮箱后进入 60 秒倒计时。 */
+/** 发送注册邮箱验证码：校验企业编码与邮箱后进入冷却倒计时。 */
 async function sendCode() {
   if (countdown.value > 0 || sending.value) {
     return
@@ -87,20 +100,24 @@ async function sendCode() {
   if (!formRef.value) {
     return
   }
-  const emailValid = await formRef.value
-    .validateField('email')
+  const valid = await formRef.value
+    .validateField(['tenantCode', 'email'])
     .then(() => true)
     .catch(() => false)
-  if (!emailValid) {
+  if (!valid) {
     return
   }
 
   sending.value = true
+  errorMessage.value = ''
   try {
-    // 原型：真实实现调用 POST /auth/email-code
-    await new Promise((resolve) => window.setTimeout(resolve, 400))
-    ElMessage.success('验证码已发送，5 分钟内有效（原型环境任意 6 位数字均可）')
-    countdown.value = COUNTDOWN_SECONDS
+    const data = await sendEmailCode({
+      tenantCode: form.tenantCode.trim(),
+      email: form.email.trim(),
+      scene: 'REGISTER'
+    })
+    ElMessage.success('验证码已发送，5 分钟内有效')
+    countdown.value = data?.cooldownSeconds || COUNTDOWN_SECONDS
     stopCountdown()
     countdownTimer = window.setInterval(() => {
       countdown.value -= 1
@@ -108,6 +125,8 @@ async function sendCode() {
         stopCountdown()
       }
     }, 1000)
+  } catch (error) {
+    errorMessage.value = error.message || '验证码发送失败'
   } finally {
     sending.value = false
   }
@@ -116,8 +135,7 @@ async function sendCode() {
 /**
  * 提交注册。
  *
- * <p>注册接口尚未实现，原型只做校验与结果演示，不写入本地登录态，
- * 避免假 token 影响真实接口调用。</p>
+ * <p>注册接口成功后直接返回 token，写入登录态并进入工单列表，无需再调登录。</p>
  */
 async function submit() {
   if (submitting.value) {
@@ -129,15 +147,20 @@ async function submit() {
   }
 
   submitting.value = true
+  errorMessage.value = ''
   try {
-    await new Promise((resolve) => window.setTimeout(resolve, 500))
-    await ElMessageBox.alert(
-      `注册信息校验通过。原型阶段未接入注册接口，未创建真实账号；` +
-        `接口就绪后将直接返回 token 并进入工作台。用户名为 ${form.username}。`,
-      '注册原型演示',
-      { confirmButtonText: '去登录', type: 'success' }
-    )
-    router.push({ path: '/login', query: { username: form.username } })
+    await auth.register({
+      tenantCode: form.tenantCode.trim(),
+      email: form.email.trim(),
+      code: form.code.trim(),
+      username: form.username.trim(),
+      password: form.password,
+      displayName: form.displayName.trim()
+    })
+    ElMessage.success('注册成功，已自动登录')
+    router.replace('/tickets')
+  } catch (error) {
+    errorMessage.value = error.message || '注册失败，请稍后重试'
   } finally {
     submitting.value = false
   }
@@ -194,7 +217,16 @@ onBeforeUnmount(stopCountdown)
     <section class="register__panel">
       <div class="register__form-wrap">
         <h2>创建账号</h2>
-        <p class="register__subtitle">邮箱 + 验证码注册，注册后自动登录</p>
+        <p class="register__subtitle">使用企业编码 + 邮箱验证码注册，注册成功即登录</p>
+
+        <el-alert
+          v-if="errorMessage"
+          :title="errorMessage"
+          type="error"
+          :closable="false"
+          show-icon
+          class="register__alert"
+        />
 
         <el-form
           ref="formRef"
@@ -203,6 +235,16 @@ onBeforeUnmount(stopCountdown)
           label-position="top"
           @submit.prevent="submit"
         >
+          <el-form-item label="企业编码" prop="tenantCode">
+            <el-input
+              v-model="form.tenantCode"
+              size="large"
+              placeholder="由平台管理员提供，例如 acme"
+              autocomplete="organization"
+              :prefix-icon="OfficeBuilding"
+            />
+          </el-form-item>
+
           <el-form-item label="邮箱" prop="email">
             <el-input
               v-model="form.email"
@@ -238,7 +280,7 @@ onBeforeUnmount(stopCountdown)
             <el-input
               v-model="form.username"
               size="large"
-              placeholder="4-20 位字母、数字或下划线"
+              placeholder="3-32 位字母、数字或下划线"
               autocomplete="username"
               :prefix-icon="User"
             />
@@ -260,7 +302,7 @@ onBeforeUnmount(stopCountdown)
             <el-input
               v-model="form.displayName"
               size="large"
-              maxlength="20"
+              maxlength="32"
               placeholder="用于工单与通知中的显示名"
               autocomplete="name"
               :prefix-icon="Avatar"
@@ -461,6 +503,10 @@ onBeforeUnmount(stopCountdown)
   margin: 8px 0 22px;
   color: var(--sd-text-muted);
   font-size: 13px;
+}
+
+.register__alert {
+  margin-bottom: 16px;
 }
 
 .register__code {

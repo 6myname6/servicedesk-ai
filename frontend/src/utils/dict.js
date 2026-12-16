@@ -10,11 +10,30 @@ export const ROLE_LABELS = {
   REPORTER: '报修人',
   ENGINEER: '工程师',
   SUPERVISOR: '主管',
-  ADMIN: '管理员'
+  ADMIN: '管理员',
+  PLATFORM_ADMIN: '平台管理员'
 }
 
-/** 角色下拉选项。 */
-export const ROLE_OPTIONS = Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label }))
+/**
+ * 租户内角色下拉选项。
+ *
+ * <p>平台管理员只存在于平台租户，租户内账号管理不能选，因此从选项中排除。</p>
+ */
+export const ROLE_OPTIONS = Object.entries(ROLE_LABELS)
+  .filter(([value]) => value !== 'PLATFORM_ADMIN')
+  .map(([value, label]) => ({ value, label }))
+
+/** 租户状态编码 → 中文名。 */
+export const TENANT_STATUS_LABELS = {
+  ACTIVE: '启用',
+  SUSPENDED: '停用'
+}
+
+/** 租户状态下拉选项。 */
+export const TENANT_STATUS_OPTIONS = Object.entries(TENANT_STATUS_LABELS).map(([value, label]) => ({
+  value,
+  label
+}))
 
 /** 故障分类编码 → 中文名。 */
 export const CATEGORY_LABELS = {

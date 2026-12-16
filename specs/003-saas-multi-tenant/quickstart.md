@@ -17,6 +17,10 @@
 3. 按序执行迁移与种子：
    - `backend/sql/V1__sys_user_team.sql` → … → `V15__tenant.sql` → `V16__seed_platform.sql`
    - `backend/sql/pg/V1__kb_chunk.sql` → `V2__kb_chunk_tenant.sql`
+
+> 用命令行执行脚本时必须带 `--default-character-set=utf8mb4`，例如
+> `mysql --default-character-set=utf8mb4 -u root -p -D servicedesk_ai < V16__seed_platform.sql`。
+> 客户端默认 charset 为 latin1 时，种子里的中文会被写成双重编码，页面显示为 `ç³»ç»Ÿ...` 这类乱码。
 4. 启动后端：`cd backend && mvn spring-boot:run`。
 
 ---

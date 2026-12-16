@@ -252,6 +252,42 @@ class TenantAdminControllerTest extends TenantTestSupport {
     }
 
     /**
+     * 不传企业编码时由服务端生成，且生成结果可直接用于管理员登录。
+     *
+     * @throws Exception MockMvc 调用异常
+     */
+    @Test
+    @DisplayName("开通租户：未传企业编码时由服务端生成且管理员可登录")
+    void shouldCreateTenantWithGeneratedCode() throws Exception {
+        String username = "gen_" + Long.toString(System.nanoTime(), 36);
+
+        String body = mockMvc.perform(post("/platform/tenants")
+                .header("Authorization", "Bearer " + platformToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"自动编码企业\","
+                        + "\"adminUsername\":\"" + username + "\","
+                        + "\"adminPassword\":\"" + ADMIN_PASSWORD + "\","
+                        + "\"adminDisplayName\":\"自动编码管理员\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.code").isNotEmpty())
+                .andExpect(jsonPath("$.data.name").value("自动编码企业"))
+                .andExpect(jsonPath("$.data.userCount").value(1))
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        String code = objectMapper.readTree(body).path("data").path("code").asText();
+        assertThat(code).matches("^[a-z0-9-]{3,32}$");
+        long tenantId = objectMapper.readTree(body).path("data").path("id").asLong();
+        createdTenantIds.add(tenantId);
+
+        mockMvc.perform(post("/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(loginBody(code, username, ADMIN_PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.user.tenantId").value(tenantId))
+                .andExpect(jsonPath("$.data.user.tenantCode").value(code));
+    }
+
+    /**
      * 开通一个租户并登记 ID，供多步用例复用。
      *
      * @param code 企业编码

@@ -17,8 +17,15 @@ import lombok.Data;
 @Data
 public class TenantCreateRequest {
 
-    /** 企业编码，3-32 位小写字母 / 数字 / 短横线，创建后不可修改。 */
-    @NotBlank(message = "企业编码不能为空")
+    /**
+     * 企业编码，可空。
+     *
+     * <p>
+     * 平台页面不再让用户填写：不传时由服务端按企业名称生成并保证唯一，
+     * 创建后不可修改。保留该字段是为了运维脚本 / 内部工具需要指定固定编码的场景；
+     * 一旦传入，仍按格式校验并检查唯一性。
+     * </p>
+     */
     @Pattern(regexp = "^[a-z0-9-]{3,32}$", message = "企业编码只能是小写字母、数字或短横线，长度 3-32 位")
     private String code;
 

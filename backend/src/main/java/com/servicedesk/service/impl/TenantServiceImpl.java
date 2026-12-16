@@ -26,6 +26,7 @@ import com.servicedesk.entity.enums.Role;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TenantMapper;
 import com.servicedesk.service.TenantService;
+import com.servicedesk.service.support.TenantCodeGenerator;
 import com.servicedesk.vo.TenantVO;
 
 import lombok.RequiredArgsConstructor;
@@ -57,6 +58,9 @@ public class TenantServiceImpl implements TenantService {
     /** 管理员账号启用状态。 */
     private static final int STATUS_ENABLED = 1;
 
+    /** 自动生成编码的最大尝试次数，超过后按冲突返回 409。 */
+    private static final int MAX_CODE_ATTEMPTS = 3;
+
     /** 租户 Mapper；{@code tenant} 表在租户拦截器中豁免，可跨租户查询。 */
     private final TenantMapper tenantMapper;
 
@@ -68,6 +72,9 @@ public class TenantServiceImpl implements TenantService {
 
     /** 租户解析器，状态变更后失效缓存，让下一次请求立刻生效。 */
     private final TenantResolver tenantResolver;
+
+    /** 企业编码生成器，入参未指定编码时按企业名称生成。 */
+    private final TenantCodeGenerator tenantCodeGenerator;
 
     /**
      * 分页查询租户。
@@ -100,16 +107,27 @@ public class TenantServiceImpl implements TenantService {
     /**
      * 开通租户并创建首个管理员账号。
      *
+     * <p>
+     * 企业编码不要求调用方传入：为空时服务端按企业名称生成并查重，
+     * 避免登录凭证的唯一性依赖前端；调用方显式传入时仍按格式与唯一性校验。
+     * </p>
+     *
      * @param request 租户与管理员信息
      * @return 新建租户，账号数为 1
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
     public TenantVO create(TenantCreateRequest request) {
-        String code = request.getCode().trim();
-        if (RESERVED_CODE.equals(code) || existsByCode(code)) {
-            log.warn("开通租户被拒绝：企业编码已存在, code={}", code);
-            throw new BusinessException(409, "企业编码已存在");
+        String requestedCode = trimToNull(request.getCode());
+        String code;
+        if (requestedCode == null) {
+            code = generateUniqueCode(request.getName());
+        } else {
+            if (RESERVED_CODE.equals(requestedCode) || existsByCode(requestedCode)) {
+                log.warn("开通租户被拒绝：企业编码已存在, code={}", requestedCode);
+                throw new BusinessException(409, "企业编码已存在");
+            }
+            code = requestedCode;
         }
 
         Tenant tenant = new Tenant();
@@ -135,8 +153,10 @@ public class TenantServiceImpl implements TenantService {
             throw new BusinessException(409, "企业编码已存在");
         }
 
-        log.info("开通租户成功, tenantId={}, code={}, name={}", tenant.getId(), code, tenant.getName());
-        return toVO(tenant, 1L);
+        // 重新查一次取数据库默认值（created_at），避免响应缺字段
+        Tenant saved = tenantMapper.selectById(tenant.getId());
+        log.info("开通租户成功, tenantId={}, code={}, name={}", saved.getId(), saved.getCode(), saved.getName());
+        return toVO(saved, 1L);
     }
 
     /**
@@ -189,6 +209,26 @@ public class TenantServiceImpl implements TenantService {
         Tenant updated = tenantMapper.selectById(tenantId);
         Map<Long, Long> userCounts = countUsers(List.of(tenantId));
         return toVO(updated, userCounts.getOrDefault(tenantId, 0L));
+    }
+
+    /**
+     * 生成一个未被占用的企业编码。
+     *
+     * <p>生成器只产出候选值，查重在这里完成；并发下仍由 {@code uk_code} 唯一索引兜底。</p>
+     *
+     * @param name 企业名称
+     * @return 未被占用的编码
+     * @throws BusinessException 连续多次生成都冲突时抛出 409
+     */
+    private String generateUniqueCode(String name) {
+        for (int attempt = 0; attempt < MAX_CODE_ATTEMPTS; attempt++) {
+            String candidate = tenantCodeGenerator.generate(name);
+            if (!RESERVED_CODE.equals(candidate) && !existsByCode(candidate)) {
+                return candidate;
+            }
+        }
+        log.warn("开通租户失败：企业编码连续生成冲突, name={}, attempts={}", name, MAX_CODE_ATTEMPTS);
+        throw new BusinessException(409, "企业编码生成冲突，请重试");
     }
 
     /**

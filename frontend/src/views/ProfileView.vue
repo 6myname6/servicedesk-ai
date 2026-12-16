@@ -117,6 +117,10 @@ onMounted(() => {
 
         <dl class="info">
           <div class="info__row">
+            <dt>企业编码</dt>
+            <dd class="mono">{{ auth.user?.tenantCode || '—' }}</dd>
+          </div>
+          <div class="info__row">
             <dt>用户名</dt>
             <dd class="mono">{{ auth.user?.username || '—' }}</dd>
           </div>

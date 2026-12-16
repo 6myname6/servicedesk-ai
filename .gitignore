@@ -145,5 +145,8 @@ AGENTS.md
 /deploy/tmp/
 .vscode/launch.json
 
+# 前端构建用的项目内临时目录（npm/node 编译缓存，不入库）
+/frontend/.tmp-build/
+
 
 面试准备-智维工单.md

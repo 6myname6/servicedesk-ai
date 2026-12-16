@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 
-import { login as loginApi, logout as logoutApi, fetchCurrentUser } from '@/api/auth'
+import { login as loginApi, logout as logoutApi, fetchCurrentUser, emailLogin as emailLoginApi, register as registerApi } from '@/api/auth'
 import { TOKEN_KEY } from '@/api/http'
 import { ROLE_LABELS } from '@/utils/dict'
 
@@ -47,13 +47,45 @@ export const useAuthStore = defineStore('auth', {
 
   actions: {
     /**
-     * 登录并写入登录态。
+     * 用户名密码登录并写入登录态。
      *
-     * @param {{username: string, password: string}} payload 登录入参
+     * @param {{tenantCode: string, username: string, password: string}} payload 登录入参
      * @returns {Promise<object>} 登录用户信息
      */
     async login(payload) {
       const data = await loginApi(payload)
+      return this.applySession(data)
+    },
+
+    /**
+     * 邮箱验证码登录并写入登录态。
+     *
+     * @param {{tenantCode: string, email: string, code: string}} payload 登录入参
+     * @returns {Promise<object>} 登录用户信息
+     */
+    async emailLogin(payload) {
+      const data = await emailLoginApi(payload)
+      return this.applySession(data)
+    },
+
+    /**
+     * 邮箱验证码注册并写入登录态。
+     *
+     * @param {object} payload 注册入参
+     * @returns {Promise<object>} 注册后的登录用户信息
+     */
+    async register(payload) {
+      const data = await registerApi(payload)
+      return this.applySession(data)
+    },
+
+    /**
+     * 把后端返回的 token 与用户信息写入 store 与 localStorage。
+     *
+     * @param {{token: string, user: object}} data 登录 / 注册响应
+     * @returns {object} 登录用户信息
+     */
+    applySession(data) {
       this.token = data.token
       this.user = data.user
       localStorage.setItem(TOKEN_KEY, data.token)

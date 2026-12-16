@@ -4,8 +4,8 @@ Vue 3 + Vite + Pinia + Vue Router + Element Plus，对齐 `design/` 效果图与
 
 当前状态分两类：
 
-- **已接真实接口**：登录、工作台、工单列表、建单（含 AI 分类定级 7.1、附件上传与清理）、工单详情（含时间线、处理记录、编辑、派单、状态流转、取消、评价、SLA、AI 知识建议 7.2）、知识库（文章 CRUD、上传文档、重建索引）、客户与设备、用户管理、团队管理、SLA 策略、Agent 抽屉（知识库多轮问答 7.3）。
-- **页面原型**：运营报表、注册。数据仍来自 `src/mock/prototype.js`，页面挂「原型示例数据」徽标；Agent 的工具编排（7.4-7.6）后端未实现，抽屉当前只提供知识库问答。
+- **已接真实接口**：登录（企业编码 + 账号密码 / 邮箱验证码）、注册（邮箱验证码，注册成功即登录）、工作台、工单列表、建单（含 AI 分类定级 7.1、附件上传与清理）、工单详情（含时间线、处理记录、编辑、派单、状态流转、取消、评价、SLA、AI 知识建议 7.2）、知识库（文章 CRUD、上传文档、重建索引）、客户与设备、用户管理、团队管理、SLA 策略、消息中心（未读红点 + WebSocket 实时推送，断线降级轮询）、平台租户管理（列表 / 开通 / 详情 / 启停）、Agent 抽屉（知识库多轮问答 7.3）。
+- **页面原型**：运营报表，数据仍来自 `src/mock/prototype.js`；Agent 的工具编排（7.4-7.6）后端未实现，抽屉当前只提供知识库问答。
 
 ## 1. 本地开发
 
@@ -22,47 +22,48 @@ npm run dev          # http://127.0.0.1:5173
 
 ### 演示账号
 
-`backend/sql/seed/seed_demo_data.sql` 的账号，统一口令 `Sd123456`：
+开发库删库重建后由 `backend/sql/V16__seed_platform.sql` 预置平台租户与系统管理员，企业账号由平台管理员在「租户管理」中开通：
 
-| 账号 | 角色 |
-| --- | --- |
-| `admin` | 管理员（可见全部菜单） |
-| `sup1` / `sup2` | 主管（客户与设备、知识库、报表） |
-| `eng1` ~ `eng3` | 工程师（工单列表与建单） |
-| `rep1` / `rep2` | 报修人（只看自己的工单） |
+| 企业编码 | 账号 | 角色 |
+| --- | --- | --- |
+| `platform` | `admin` | 平台管理员 |
+| 开通租户时填写的 `code` | 开通时填写的管理员登录名 | 租户管理员 |
+
+平台管理员密码见 `V16__seed_platform.sql` 注释；租户管理员密码为开通时设置的值。平台管理员只管理租户生命周期，登录后进入「租户管理」，不能访问租户业务页面。
 
 ## 2. 页面进度对照
 
 | 路由 | 页面 | 状态 | 数据来源 / 依赖接口 |
 | --- | --- | --- | --- |
-| `/login` | P-01 登录 | 已实现 | `POST /api/auth/login` |
-| `/register` | P-12 注册 | 原型 | 注册接口 1.4-1.6 未实现，提交后跳登录并提示 |
+| `/login` | P-01 登录 | 已实现 | 企业编码 + `POST /api/auth/login`；邮箱模式 `POST /api/auth/email/code`、`/api/auth/login/email` |
+| `/register` | P-12 注册 | 已实现 | `POST /api/auth/email/code`、`POST /api/auth/register`，注册成功即登录 |
 | `/dashboard` | P-02 工作台 | 已实现 | `GET /api/dashboard`（按角色裁剪） |
 | `/tickets` | P-03 工单列表 | 已实现 | `GET /api/tickets` |
 | `/tickets/new` | P-05 建单 | 已实现 | `POST /api/tickets`、`POST/DELETE /api/files`、`POST /api/ai/tickets/classify` |
 | `/tickets/:id` | P-04 工单详情 | 已实现 | `GET /api/tickets/{id}`、`/events`、`/feedback`、`/assign`、`/status`、`/cancel`、`/comments`、`/messages`；`PUT /api/tickets/{id}`；`POST /api/ai/tickets/{id}/suggest`；派单选人用 `GET /api/engineers` |
-| `/messages` | P-15 消息中心 | 已实现 | `GET /api/conversations`、`/contacts`、`/{id}/messages`；`POST /api/conversations/{id}/messages`、`/direct`；`POST /api/tickets/{id}/messages` |
+| `/messages` | P-15 消息中心 | 已实现 | `GET /api/conversations`、`/contacts`、`/{id}/messages`、`/unread`；`POST /api/conversations/{id}/messages`、`/direct`；`POST /api/tickets/{id}/messages`；未读红点走 `GET /api/conversations/unread` + WebSocket `/api/ws/notifications` |
 | `/kb` | P-06 知识库列表 | 已实现 | `GET/POST /api/kb/articles`、`/upload`、`/{id}/index` |
 | `/kb/new`、`/kb/:id` | P-07 知识文章编辑 | 已实现 | `GET/PUT/DELETE /api/kb/articles/{id}`，抽屉形式，路由决定开关状态 |
 | `/reports` | P-08 运营报表 | 原型 | R-01 / AI-04 未实现 |
 | `/admin/assets` | P-11 客户与设备 | 已实现 | `/api/admin/customers`、`/api/admin/devices` |
 | `/admin/users` | P-09 用户管理 | 已实现 | `/api/admin/users` |
 | `/admin/teams` | P-10 团队管理 | 已实现 | `/api/admin/teams` |
+| `/admin/sla` | SLA 策略 | 已实现 | `/api/admin/sla-policies` |
+| `/platform/tenants` | 平台租户管理 | 已实现 | `GET/POST /api/platform/tenants`、`/{id}`、`/{id}/status`；仅 `PLATFORM_ADMIN` 可见 |
 | `/403` | 无权限 | 已实现 | — |
 | 全局 | C-01 Agent 抽屉 | 知识库问答已实现 | `POST /api/ai/rag/chat`（多轮会话、引用、无命中提示）；工具编排 7.4-7.6 未实现 |
 
-登录页的演示账号面板、顶栏角色菜单、路由守卫（`meta.roles`）与 401 自动回登录均已接通。
+登录页的企业编码、演示账号面板、顶栏角色菜单、路由守卫（`meta.roles` + 平台/租户分支）与 401 自动回登录均已接通。
 
 ### 原型页面的交互边界
 
 - 报表的指标、趋势与 NL2SQL 返回固定演示结果，不调用模型（R-01 / AI-04 未实现）。
-- 注册原型只做校验，不写入本地登录态，避免假 token 影响真实接口。
 
 ### 已知边界（不是前端可以绕过的）
 
 - **客户/设备下拉仅主管与管理员可用**：后端客户档案查询限定 `SUPERVISOR`/`ADMIN`，报修人与工程师建单时改为填写客户 ID（演示数据 1-30）。
 - **附件上传依赖 COS**：`storage.cos.secret-id/secret-key`（环境变量 `TENCENTCLOUD_SECRET_ID` / `TENCENTCLOUD_SECRET_KEY`）未配置时后端返回 503，页面会提示失败，但不阻塞建单。
-- **私信无未读与实时推送**：消息中心与会话窗口按 15 秒轮询拉取，本期不做未读计数、已读回执与撤回；工单私信入口仅本单报修人与当前接单工程师可见，主管与管理员不显示。
+- **平台管理员不订阅私信**：平台账号只管理租户生命周期，前端不启动未读轮询与 WebSocket，避免对业务接口产生无意义的 403。
 - **Agent 工具编排未实现**：抽屉只接知识库问答（7.3），查工单 / 建单等工具（7.4-7.6）待后端补齐。
 - **导航不设「知识问答」菜单**：问答入口统一在右下角 Agent 抽屉，避免与知识库维护页混淆。
 
@@ -143,14 +144,14 @@ curl.exe -s http://localhost/api/auth/login -H "Content-Type: application/json" 
 frontend/
 ├── nginx/servicedesk-ai.conf   # 站点配置（含 /api 反向代理与缓存策略）
 ├── src/
-│   ├── api/                    # axios 实例与各模块接口封装
+│   ├── api/                    # axios 实例与各模块接口封装（含租户管理 tenants.js）
 │   ├── components/             # 状态/紧急度/SLA 标签、趋势图、Agent 抽屉、原型徽标
 │   ├── mock/                   # 报表原型数据（R-01 未实现，其余页面均已接真实接口）
-│   ├── layouts/                # 侧边栏 + 顶栏布局
-│   ├── router/                 # 路由表与角色守卫
-│   ├── stores/                 # 登录态
+│   ├── layouts/                # 侧边栏 + 顶栏布局（平台管理员菜单单独裁剪）
+│   ├── router/                 # 路由表与角色守卫（平台 / 租户分支）
+│   ├── stores/                 # 登录态与未读状态
 │   ├── styles/                 # 设计令牌与 Element Plus 主题覆盖
 │   ├── utils/                  # 字典、时间与 SLA 格式化
-│   └── views/                  # 页面
+│   └── views/                  # 页面（platform/ 为平台侧租户管理）
 └── vite.config.js
 ```
