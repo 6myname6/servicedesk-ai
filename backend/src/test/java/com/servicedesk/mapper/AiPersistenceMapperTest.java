@@ -1,5 +1,7 @@
 package com.servicedesk.mapper;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.servicedesk.entity.LlmCall;
 import com.servicedesk.entity.kb.KbArticle;
@@ -25,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @Transactional
-class AiPersistenceMapperTest {
+class AiPersistenceMapperTest extends TenantTestSupport {
 
   /** 知识文章 Mapper，被测对象。 */
   @Autowired

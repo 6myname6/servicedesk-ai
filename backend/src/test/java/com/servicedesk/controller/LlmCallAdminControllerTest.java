@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import java.util.Set;
 import java.util.HashSet;
 import java.time.LocalDateTime;
@@ -42,7 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-class LlmCallAdminControllerTest {
+class LlmCallAdminControllerTest extends TenantTestSupport {
 
   /** MockMvc 入口。 */
   @Autowired
@@ -216,7 +218,7 @@ class LlmCallAdminControllerTest {
    */
   private String bearerOf(Long userId, Role role) {
     LoginUser user = new LoginUser(userId, "ut_operator", "操作员", role.name(), null);
-    String token = jwtUtil.generate(user);
+    String token = jwtUtil.generate(user, testTenant().getId(), testTenant().getType(), testTenant().getCode());
     activeLoginStore.bind(user.id(), token);
     activeLoginUserIds.add(user.id());
     return "Bearer " + token;

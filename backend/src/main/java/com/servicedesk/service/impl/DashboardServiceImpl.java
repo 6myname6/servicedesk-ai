@@ -219,6 +219,8 @@ public class DashboardServiceImpl implements DashboardService {
       case ADMIN, SUPERVISOR -> buildAssignOrAcceptTodos(openTickets, assigneeNames);
       case ENGINEER -> buildEngineerTodos(operator, openTickets);
       case REPORTER -> buildReporterTodos(operator, scope, openTickets);
+      // 平台账号没有租户内待办，正常在 RoleInterceptor 就被拦下，这里只做兜底
+      case PLATFORM_ADMIN -> List.of();
     };
   }
 

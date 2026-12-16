@@ -3,6 +3,8 @@ package com.servicedesk.service.impl;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import com.servicedesk.common.tenant.TenantContext;
+import com.servicedesk.common.tenant.TenantResolver;
 import com.servicedesk.common.utils.SlaDelayQueue;
 import com.servicedesk.entity.sladelayqueue.DueMessage;
 import com.servicedesk.entity.sladelayqueue.SlaDelayQueueMessage;
@@ -76,17 +78,37 @@ public class SlaDelayQueueConsumerImpl implements SlaDelayQueueConsumer {
      */
     private boolean escalate(DueMessage due) {
         SlaDelayQueueMessage message = due.message();
+        Long tenantId = message.tenantId();
+        if (tenantId == null) {
+            log.warn("SLA 延迟消息缺少租户信息，转入死信, member={}", message.toMember());
+            deadLetterQuietly(message, "MISSING_TENANT");
+            return false;
+        }
+        // 消费线程没有用户请求上下文，必须按消息携带的租户恢复，否则升级写库会被拦截
+        TenantContext.set(tenantId, TenantResolver.TYPE_TENANT, null);
         try {
             return slaEscalationService.escalateOne(message.ticketId(), message.escalationType());
         } catch (RuntimeException e) {
             log.error("SLA 延迟消息处理失败，转入死信, member={}", message.toMember(), e);
-            try {
-                slaDelayQueue.deadLetter(message, e.getClass().getSimpleName());
-            } catch (RuntimeException deadEx) {
-                // Redis 同时不可用时连死信都写不进去：只记日志，升级由分钟扫描兜底
-                log.error("SLA 消息转入死信失败，等待扫描兜底, member={}", message.toMember(), deadEx);
-            }
+            deadLetterQuietly(message, e.getClass().getSimpleName());
             return false;
+        } finally {
+            TenantContext.clear();
+        }
+    }
+
+    /**
+     * 尽力转入死信队列，失败只记日志。
+     *
+     * @param message 原始消息
+     * @param reason  失败原因摘要，进入死信记录
+     */
+    private void deadLetterQuietly(SlaDelayQueueMessage message, String reason) {
+        try {
+            slaDelayQueue.deadLetter(message, reason);
+        } catch (RuntimeException deadEx) {
+            // Redis 同时不可用时连死信都写不进去：只记日志，升级由分钟扫描兜底
+            log.error("SLA 消息转入死信失败，等待扫描兜底, member={}", message.toMember(), deadEx);
         }
     }
 }

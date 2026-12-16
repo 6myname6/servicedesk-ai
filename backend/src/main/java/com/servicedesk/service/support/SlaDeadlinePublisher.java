@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.SlaDelayQueue;
 import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.sladelayqueue.SlaDelayQueueMessage;
@@ -57,27 +58,35 @@ public class SlaDeadlinePublisher {
             log.warn("SLA deadline 投递跳过：工单或工单 ID 为空");
             return;
         }
-        publishOne(ticket.getId(), SlaDelayQueueMessage.TYPE_RESPONSE, ticket.getResponseDeadline());
-        publishOne(ticket.getId(), SlaDelayQueueMessage.TYPE_RESOLVE, ticket.getResolveDeadline());
+        Long tenantId = TenantContext.get();
+        if (tenantId == null) {
+            // 没有租户上下文说明调用方漏配，消息无法确定归属；扫描兜底仍会升级，这里只告警
+            log.warn("SLA deadline 投递跳过：租户上下文缺失, ticketId={}", ticket.getId());
+            return;
+        }
+        publishOne(tenantId, ticket.getId(), SlaDelayQueueMessage.TYPE_RESPONSE, ticket.getResponseDeadline());
+        publishOne(tenantId, ticket.getId(), SlaDelayQueueMessage.TYPE_RESOLVE, ticket.getResolveDeadline());
     }
 
     /**
      * 投递单个 deadline；失败只记 warn 并继续投递另一类，不把异常抛给建单 / 编辑。
      *
+     * @param tenantId 所属租户 ID
      * @param ticketId 工单 ID
      * @param type     升级类型，{@code RESPONSE} 或 {@code RESOLVE}
      * @param deadline 截止时间，为空时不投递
      */
-    private void publishOne(Long ticketId, String type, LocalDateTime deadline) {
+    private void publishOne(Long tenantId, Long ticketId, String type, LocalDateTime deadline) {
         if (deadline == null) {
             return;
         }
         long executeAtMillis = deadline.atZone(clock.getZone()).toInstant().toEpochMilli();
         try {
-            slaDelayQueue.enqueue(new SlaDelayQueueMessage(ticketId, type, executeAtMillis));
+            slaDelayQueue.enqueue(new SlaDelayQueueMessage(tenantId, ticketId, type, executeAtMillis));
         } catch (DataAccessException e) {
             // 队列只是准点触发的手段，扫描兜底仍在，因此不把异常抛给建单 / 编辑
-            log.warn("SLA 延迟消息投递失败，本次由每分钟扫描兜底, ticketId={}, type={}", ticketId, type, e);
+            log.warn("SLA 延迟消息投递失败，本次由每分钟扫描兜底, tenantId={}, ticketId={}, type={}",
+                    tenantId, ticketId, type, e);
         }
     }
 }

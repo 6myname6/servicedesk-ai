@@ -63,7 +63,8 @@
 
 - [ ] T017 修改 `backend/src/main/java/com/servicedesk/security/JwtUtil.java`：签发与解析增加 `tenantId`、`tenantType` 两个 claim，旧 token 缺 claim 时按未登录处理
 - [ ] T018 修改 `backend/src/main/java/com/servicedesk/security/AuthInterceptor.java`：解析 token 后写入 `TenantContext`，在 `finally` 中清理；校验租户状态，停用返回 401
-- [ ] T019 修改 `backend/src/main/java/com/servicedesk/controller/AuthController.java` 与 `backend/src/main/java/com/servicedesk/service/impl/AuthServiceImpl.java`：登录、发送验证码、验证码登录、注册四个入口增加必填 `tenantCode`，按 `(tenant_id, username|email)` 查账号；企业编码不存在与密码错误统一 401，租户停用 403，平台租户拒绝注册
+- [ ] T019 修改 `backend/src/main/java/com/servicedesk/controller/AuthController.java` 与 `backend/src/main/java/com/servicedesk/service/impl/AuthServiceImpl.java`：登录入口增加必填 `tenantCode`，按 `(tenant_id, username)` 查账号；企业编码不存在与密码错误统一 401，租户停用 403；校验账号角色与租户类型一致
+  - 说明：当前代码库只有登录接口，邮箱验证码、邮箱登录、注册三个入口尚未实现，本次只改造登录；其余三个入口在后续实现时按 `contracts/auth-api.md` 加 `tenantCode`
 - [ ] T020 修改 `backend/src/main/java/com/servicedesk/vo/UserVO.java` 及登录/`me` 响应装配，增加 `tenantId`、`tenantCode`，与 `contracts/auth-api.md` A5 一致
 - [ ] T021 修改 `backend/src/main/java/com/servicedesk/service/impl/UserAdminServiceImpl.java`：新建账号的 `tenant_id` 取当前登录用户租户，忽略入参中的租户字段
 
@@ -72,6 +73,8 @@
 - [ ] T022 [P] 新建 `backend/src/test/java/com/servicedesk/common/tenant/TenantContextTest.java`：覆盖写入、读取、清理、缺失时抛异常
 - [ ] T023 [P] 新建 `backend/src/test/java/com/servicedesk/support/TenantLineHandlerTest.java`：覆盖列名、忽略表、上下文的租户取值
 - [ ] T024 新建 `backend/src/test/java/com/servicedesk/controller/AuthTenantLoginTest.java`：覆盖种子管理员按 `platform` 登录成功、企业编码不存在 401、租户停用 403、相同用户名跨租户可分别登录
+
+> 现有约 40 个 Controller 测试在 Phase 2 收尾必须统一适配：签发 token 改用 `jwtUtil.generate(user, tenantId, tenantType)`，测试数据必须带 `tenant_id`，否则拦截器会按「无租户凭证」拒绝。这一步不新增测试类，只改既有测试的造数与 token 生成。
 
 **Checkpoint**: 空库全量执行成功，种子管理员可登录，账号/团队/客户/设备已有租户过滤。
 

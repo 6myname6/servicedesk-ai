@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.entity.Customer;
@@ -52,7 +54,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-class ProfileControllerTest {
+class ProfileControllerTest extends TenantTestSupport {
 
   /** 测试用明文密码，长度满足 8-32 位校验。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
@@ -205,7 +207,7 @@ class ProfileControllerTest {
             .contentType(MediaType.APPLICATION_JSON)
             .content(objectMapper.writeValueAsString(loginBody(customerUser.getUsername(), RAW_PASSWORD))))
         .andExpect(status().isUnauthorized())
-        .andExpect(jsonPath("$.message").value("用户名或密码错误"));
+        .andExpect(jsonPath("$.message").value("企业编码或账号密码错误"));
 
     mockMvc.perform(post("/auth/login")
             .contentType(MediaType.APPLICATION_JSON)
@@ -317,7 +319,7 @@ class ProfileControllerTest {
    */
   private String signToken(Long userId) {
     LoginUser user = new LoginUser(userId, "ut_profile", "个人中心测试", "REPORTER", null);
-    String token = jwtUtil.generate(user);
+    String token = jwtUtil.generate(user, testTenant().getId(), testTenant().getType(), testTenant().getCode());
     activeLoginStore.bind(user.id(), token);
     activeLoginUserIds.add(user.id());
     return "Bearer " + token;
@@ -332,6 +334,7 @@ class ProfileControllerTest {
    */
   private Map<String, Object> loginBody(String username, String password) {
     Map<String, Object> body = new LinkedHashMap<>();
+    body.put("tenantCode", testTenant().getCode());
     body.put("username", username);
     body.put("password", password);
     return body;

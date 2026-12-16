@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.servicedesk.common.tenant.TenantContext;
+import com.servicedesk.common.tenant.TenantResolver;
 import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.TicketEvent;
 import com.servicedesk.entity.enums.TicketEventType;
@@ -79,6 +81,9 @@ public class SlaEscalationServiceImpl implements SlaEscalationService {
     /** 业务时钟，扫描基准与升级时间取它，禁止无参 {@code now()}。 */
     private final Clock clock;
 
+    /** 租户解析器，扫描兜底需要按启用租户逐个遍历。 */
+    private final TenantResolver tenantResolver;
+
     /**
      * 扫描并升级本轮全部超时工单。
      *
@@ -95,8 +100,18 @@ public class SlaEscalationServiceImpl implements SlaEscalationService {
     public int escalateOverdue() {
         // 基准时刻只取一次并截到秒：扫描条件、升级标记与事件时间必须同源
         LocalDateTime now = LocalDateTime.now(clock).withNano(0);
-        int responseCount = escalateResponse(now);
-        int resolveCount = escalateResolve(now);
+        int responseCount = 0;
+        int resolveCount = 0;
+        // 定时任务没有用户上下文，必须按启用租户逐个设置，否则持久层注入会拒绝执行
+        for (Long tenantId : tenantResolver.listActiveTenantIds()) {
+            TenantContext.set(tenantId, TenantResolver.TYPE_TENANT, null);
+            try {
+                responseCount += escalateResponse(now);
+                resolveCount += escalateResolve(now);
+            } finally {
+                TenantContext.clear();
+            }
+        }
         int total = responseCount + resolveCount;
         if (total == 0) {
             // 绝大多数轮次没有超时单，用 debug 避免每分钟刷一条 info

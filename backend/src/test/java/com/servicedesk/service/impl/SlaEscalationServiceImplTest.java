@@ -16,6 +16,7 @@ import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TicketEventMapper;
 import com.servicedesk.mapper.TicketMapper;
 import com.servicedesk.service.SlaEscalationService;
+import com.servicedesk.support.TenantTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -45,7 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @Transactional
-class SlaEscalationServiceImplTest {
+class SlaEscalationServiceImplTest extends TenantTestSupport {
 
   /** 测试用明文密码，满足 sys_user 的存储要求，用例不校验密码。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
@@ -114,7 +115,7 @@ class SlaEscalationServiceImplTest {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = insertTicket("ASSIGNED", now.minusHours(1), now.plusHours(2));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isEqualTo(1);
     Ticket updated = ticketMapper.selectById(ticket.getId());
@@ -142,8 +143,8 @@ class SlaEscalationServiceImplTest {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = insertTicket("IN_PROGRESS", now.minusHours(1), now.plusHours(2));
 
-    int first = slaEscalationService.escalateOverdue();
-    int second = slaEscalationService.escalateOverdue();
+    int first = escalateOverdue();
+    int second = escalateOverdue();
 
     assertThat(first).isEqualTo(1);
     assertThat(second).isZero();
@@ -162,7 +163,7 @@ class SlaEscalationServiceImplTest {
         .eq(Ticket::getId, ticket.getId())
         .set(Ticket::getFirstResponseAt, now.minusMinutes(90)));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isZero();
     assertThat(ticketMapper.selectById(ticket.getId()).getResponseEscalatedAt()).isNull();
@@ -178,7 +179,7 @@ class SlaEscalationServiceImplTest {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = insertTicket("CANCELLED", now.minusHours(3), now.minusHours(2));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isZero();
     Ticket updated = ticketMapper.selectById(ticket.getId());
@@ -201,7 +202,7 @@ class SlaEscalationServiceImplTest {
         .eq(Ticket::getId, ticket.getId())
         .set(Ticket::getFirstResponseAt, now.minusMinutes(30)));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isEqualTo(1);
     Ticket updated = ticketMapper.selectById(ticket.getId());
@@ -224,7 +225,7 @@ class SlaEscalationServiceImplTest {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = insertTicket("ASSIGNED", now.minusHours(3), now.minusHours(2));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isEqualTo(2);
     Ticket updated = ticketMapper.selectById(ticket.getId());
@@ -242,7 +243,7 @@ class SlaEscalationServiceImplTest {
     LocalDateTime now = LocalDateTime.now().withNano(0);
     Ticket ticket = insertTicket("NEW", now.plusMinutes(30), now.plusHours(4));
 
-    int escalated = slaEscalationService.escalateOverdue();
+    int escalated = escalateOverdue();
 
     assertThat(escalated).isZero();
     assertThat(escalateEventsOf(ticket.getId())).isEmpty();
@@ -354,6 +355,22 @@ class SlaEscalationServiceImplTest {
   @DisplayName("单条升级：工单不存在不抛异常")
   void shouldIgnoreMissingTicket() {
     assertThat(slaEscalationService.escalateOne(-1L, "RESPONSE")).isFalse();
+  }
+
+  /**
+   * 调用扫描入口并在返回后恢复用例租户上下文。
+   *
+   * <p>
+   * 扫描入口按启用租户逐个遍历，结束时在 {@code finally} 中清理 ThreadLocal（生产必须如此），
+   * 而用例随后仍要用 Mapper 断言升级标记与事件，因此这里在调用后把上下文补回来。
+   * </p>
+   *
+   * @return 本轮实际升级的次数
+   */
+  private int escalateOverdue() {
+    int total = slaEscalationService.escalateOverdue();
+    restoreTenantContext();
+    return total;
   }
 
   /**

@@ -3,6 +3,8 @@ package com.servicedesk.security;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
+import com.servicedesk.common.tenant.TenantResolver;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -53,6 +55,9 @@ public class AuthInterceptor implements HandlerInterceptor {
   /** 有效登录指纹，用于识别已被其他设备顶掉的 token。 */
   private final ActiveLoginStore activeLoginStore;
 
+  /** 租户解析器，校验租户状态并返回类型，供持久层注入隔离条件。 */
+  private final TenantResolver tenantResolver;
+
   /**
    * 请求进入前校验身份并填充上下文。
    *
@@ -79,8 +84,13 @@ public class AuthInterceptor implements HandlerInterceptor {
     }
 
     LoginUser loginUser;
+    Long tenantId;
+    String tenantCode;
     try {
-      loginUser = jwtUtil.parse(token);
+      JwtUtil.ParsedLogin parsed = jwtUtil.parseAll(token);
+      loginUser = parsed.user();
+      tenantId = parsed.tenantId();
+      tenantCode = parsed.tenantCode();
     } catch (BusinessException e) {
       log.warn("token 校验失败, uri={}, reason={}", request.getRequestURI(), e.getMessage());
       throw e;
@@ -107,6 +117,16 @@ public class AuthInterceptor implements HandlerInterceptor {
       log.error("校验有效登录指纹失败, userId={}", loginUser.id(), e);
       throw new BusinessException(503, "服务暂时不可用，请稍后重试");
     }
+    String tenantType;
+    try {
+      tenantType = tenantResolver.requireActiveTypeById(tenantId);
+    } catch (BusinessException e) {
+      throw e;
+    } catch (Exception e) {
+      log.error("校验租户{}状态失败", tenantId, e);
+      throw new BusinessException(503, "服务暂时不可用，请稍后重试");
+    }
+    TenantContext.set(tenantId, tenantType, tenantCode);
     UserContext.set(loginUser);
     return true;
   }
@@ -122,6 +142,7 @@ public class AuthInterceptor implements HandlerInterceptor {
   @Override
   public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) {
     UserContext.clear();
+    TenantContext.clear();
   }
 
   /**

@@ -240,7 +240,8 @@ public sealed interface TicketScope {
      * @param userId  当前用户 ID，REPORTER / ENGINEER 时必填
      * @param teamIds 我管理的团队 ID 集合，SUPERVISOR 时必填且允许为空集合
      * @return 对应的工单范围，不会为 null
-     * @throws BusinessException     REPORTER / ENGINEER 缺少 userId 时抛出，状态码 401
+     * @throws BusinessException     REPORTER / ENGINEER 缺少 userId 时抛出，状态码 401；
+     *                               PLATFORM_ADMIN 没有租户内数据范围，抛出 403
      * @throws IllegalStateException SUPERVISOR 的 teamIds 为 null 时抛出，属于调用方漏传
      */
     static TicketScope of(Role role, Long userId, Collection<Long> teamIds) {
@@ -249,6 +250,8 @@ public sealed interface TicketScope {
             case REPORTER -> new Reporter(requiredUserId(userId));
             case ENGINEER -> new Engineer(requiredUserId(userId));
             case SUPERVISOR -> new Supervisor(copyTeamIds(teamIds));
+            // 平台账号不参与租户业务，正常在 RoleInterceptor 就被拦下，这里只做兜底
+            case PLATFORM_ADMIN -> throw new BusinessException(403, "平台账号不能访问租户业务接口");
         };
     }
 

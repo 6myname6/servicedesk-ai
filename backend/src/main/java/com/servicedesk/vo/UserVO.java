@@ -18,6 +18,12 @@ public class UserVO {
   /** 用户 ID。 */
   private final Long id;
 
+  /** 所属租户 ID。 */
+  private final Long tenantId;
+
+  /** 企业编码。 */
+  private final String tenantCode;
+
   /** 登录名。 */
   private final String username;
 

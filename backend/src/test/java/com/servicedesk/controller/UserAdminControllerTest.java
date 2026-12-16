@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.entity.Customer;
@@ -56,7 +58,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-class UserAdminControllerTest {
+class UserAdminControllerTest extends TenantTestSupport {
 
   /** 测试用明文密码，长度满足 8-32 位校验。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
@@ -560,7 +562,7 @@ class UserAdminControllerTest {
    */
   private String bearerOf(Long userId, Role role) {
     LoginUser user = new LoginUser(userId, "ut_operator", "操作员", role.name(), null);
-    String token = jwtUtil.generate(user);
+    String token = jwtUtil.generate(user, testTenant().getId(), testTenant().getType(), testTenant().getCode());
     activeLoginStore.bind(user.id(), token);
     activeLoginUserIds.add(user.id());
     return "Bearer " + token;

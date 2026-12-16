@@ -1,5 +1,7 @@
 package com.servicedesk.mapper;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -23,7 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @Transactional
-class SysUserMapperPageTest {
+class SysUserMapperPageTest extends TenantTestSupport {
 
   /** 被测 Mapper，同时用于造数据。 */
   @Autowired

@@ -51,6 +51,8 @@ public class TicketScopeResolver {
             case ENGINEER -> TicketScope.of(role, user.id(), null);
             case ADMIN -> TicketScope.of(role, null, null);
             case SUPERVISOR -> TicketScope.of(role, user.id(), supervisorTeamIds(user.id()));
+            // 平台账号不参与租户业务，正常在 RoleInterceptor 就被拦下，这里只做兜底
+            case PLATFORM_ADMIN -> TicketScope.of(role, null, null);
         };
 
     }

@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -43,7 +45,7 @@ import com.servicedesk.vo.CitationVO;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-class AiRagControllerTest {
+class AiRagControllerTest extends TenantTestSupport {
 
     /** MockMvc 入口 */
     @Autowired
@@ -202,7 +204,7 @@ class AiRagControllerTest {
      */
     private String bearer() {
         LoginUser user = new LoginUser(7L, "ut_rag", "问答测试账号", Role.ENGINEER.name(), null);
-        String token = jwtUtil.generate(user);
+        String token = jwtUtil.generate(user, testTenant().getId(), testTenant().getType(), testTenant().getCode());
         activeLoginStore.bind(user.id(), token);
         activeLoginUserIds.add(user.id());
         return "Bearer " + token;

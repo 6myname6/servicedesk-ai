@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicedesk.entity.SysUser;
 import com.servicedesk.entity.Team;
@@ -40,7 +42,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-class AuthControllerTest {
+class AuthControllerTest extends TenantTestSupport {
 
   /** 测试账号的明文密码，长度满足 8-32 位校验。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
@@ -181,7 +183,7 @@ class AuthControllerTest {
         .content(loginBody(activeUser.getUsername(), "WrongPass1")))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.code").value(401))
-        .andExpect(jsonPath("$.message").value("用户名或密码错误"));
+        .andExpect(jsonPath("$.message").value("企业编码或账号密码错误"));
   }
 
   /**
@@ -196,7 +198,7 @@ class AuthControllerTest {
         .contentType(MediaType.APPLICATION_JSON)
         .content(loginBody("no_such_user", RAW_PASSWORD)))
         .andExpect(status().isUnauthorized())
-        .andExpect(jsonPath("$.message").value("用户名或密码错误"));
+        .andExpect(jsonPath("$.message").value("企业编码或账号密码错误"));
   }
 
   /**
@@ -397,7 +399,8 @@ class AuthControllerTest {
    * @return JSON 字符串
    */
   private String loginBody(String username, String password) {
-    return "{\"username\":\"" + username + "\",\"password\":\"" + password + "\"}";
+    return "{\"tenantCode\":\"" + testTenant().getCode() + "\",\"username\":\"" + username
+        + "\",\"password\":\"" + password + "\"}";
   }
 
   /**

@@ -5,6 +5,7 @@ import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
 import com.servicedesk.service.ai.KbIndexService;
+import com.servicedesk.support.TenantTestSupport;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,7 +44,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
  */
 @SpringBootTest
 @Transactional
-class KbIndexRecoverJobTest {
+class KbIndexRecoverJobTest extends TenantTestSupport {
 
     /** 与实现保持一致的超时窗口，用于造「刚更新」与「已超时」两类数据。 */
     private static final int STALE_MINUTE = 30;
@@ -89,6 +90,7 @@ class KbIndexRecoverJobTest {
         ArgumentCaptor<Runnable> captor = ArgumentCaptor.forClass(Runnable.class);
         verify(kbIndexExecutor).execute(captor.capture());
         captor.getValue().run();
+        restoreTenantContext();
         verify(kbIndexService).parseAndIndex(article.getId());
 
         KbArticle saved = kbArticleMapper.selectById(article.getId());
@@ -150,6 +152,7 @@ class KbIndexRecoverJobTest {
         doThrow(new RejectedExecutionException("full")).when(kbIndexExecutor).execute(any());
 
         assertThatCode(() -> recoverJob.recoverStaleArticles()).doesNotThrowAnyException();
+        restoreTenantContext();
 
         assertThat(kbArticleMapper.selectById(article.getId()).getStatus()).isEqualTo("PARSING");
         verify(kbIndexService, never()).parseAndIndex(any());

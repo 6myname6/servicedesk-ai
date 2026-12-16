@@ -35,6 +35,12 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class RoleInterceptor implements HandlerInterceptor {
 
+    /** 平台侧接口路径前缀；控制器不写 {@code /api}，context-path 已在进入 MVC 前剥离。 */
+    private static final String PLATFORM_PATH_PREFIX = "/platform/";
+
+    /** 账号自身操作路径前缀：平台账号也需要查看自己、登出与改密，不属于租户业务接口。 */
+    private static final String ACCOUNT_PATH_PREFIX = "/auth/";
+
     /**
      * 请求进入前校验角色。
      *
@@ -56,6 +62,21 @@ public class RoleInterceptor implements HandlerInterceptor {
         if (!(handler instanceof HandlerMethod hm)) {
             return true;// 静态资源，error等等
         }
+        // 平台与租户接口互斥：平台账号只能访问 /platform/**，租户账号不能访问 /platform/**
+        // getRequestURI() 含 context-path（/api），判断前先剥离，否则前缀永远匹配不上
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        LoginUser user = UserContext.getRequired();
+        Role current = Role.from(user.role());
+        boolean platformApi = path.startsWith(PLATFORM_PATH_PREFIX);
+        boolean accountApi = path.startsWith(ACCOUNT_PATH_PREFIX);
+        if (current == Role.PLATFORM_ADMIN && !platformApi && !accountApi) {
+            log.warn("平台账号访问租户业务接口被拒绝，uri={}，userId={}", path, user.id());
+            throw new BusinessException(403, "平台账号不能访问租户业务接口");
+        }
+        if (current != Role.PLATFORM_ADMIN && platformApi) {
+            log.warn("租户账号访问平台接口被拒绝，uri={}，userId={}，role={}", path, user.id(), current);
+            throw new BusinessException(403, "权限不足，拒绝访问！");
+        }
         RequiredRole rule = hm.getMethodAnnotation(RequiredRole.class);// 方法优先
         if (rule == null) {// 方法没有注解，尝试类上
             rule = AnnotatedElementUtils.findMergedAnnotation(hm.getBeanType(), RequiredRole.class);
@@ -64,8 +85,6 @@ public class RoleInterceptor implements HandlerInterceptor {
             return true;
         }
         Role[] required = rule.value();
-        LoginUser user = UserContext.getRequired();
-        Role current = Role.from(user.role());
         if (required.length == 0) {
             log.warn("权限注解为空，拒绝访问，uri={}", request.getRequestURI());
             throw new BusinessException(403, "权限不足，拒绝访问！");

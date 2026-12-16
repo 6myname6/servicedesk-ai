@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.servicedesk.common.tenant.TenantContext;
+import com.servicedesk.common.tenant.TenantResolver;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
@@ -57,17 +59,39 @@ public class KbIndexRecoverJob {
     /** 业务时钟，禁止使用系统默认时区。 */
     private final Clock clock;
 
+    /** 租户解析器，补偿扫描按启用租户逐个遍历。 */
+    private final TenantResolver tenantResolver;
+
     /**
      * 每 5 分钟扫描一次卡住的文章并重投。
      *
      * <p>
-     * 单轮上限 {@link #BATCH_SIZE} 条；没有待处理数据时不打日志，避免空转刷屏。
+     * 定时任务没有用户上下文，按启用租户逐个设置后再扫描；平台租户没有业务数据，跳过。
+     * 单轮每租户上限 {@link #BATCH_SIZE} 条；没有待处理数据时不打日志，避免空转刷屏。
      * </p>
      */
     @Scheduled(cron = "0 */5 * * * *", zone = "Asia/Shanghai")
     public void recoverStaleArticles() {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime cutoff = now.minusMinutes(STALE_MINUTE);
+        for (Long tenantId : tenantResolver.listActiveTenantIds()) {
+            TenantContext.set(tenantId, TenantResolver.TYPE_TENANT, null);
+            try {
+                recoverForTenant(tenantId, now, cutoff);
+            } finally {
+                TenantContext.clear();
+            }
+        }
+    }
+
+    /**
+     * 扫描并重投单个租户的卡住文章。
+     *
+     * @param tenantId 租户 ID
+     * @param now      本轮基准时刻
+     * @param cutoff   超出该时刻未推进视为任务丢失
+     */
+    private void recoverForTenant(Long tenantId, LocalDateTime now, LocalDateTime cutoff) {
         List<KbArticle> stale = kbArticleMapper.selectPage(new Page<>(1, BATCH_SIZE, false),
                 new LambdaQueryWrapper<KbArticle>()
                         .select(KbArticle::getId, KbArticle::getStatus)
@@ -88,30 +112,48 @@ public class KbIndexRecoverJob {
             if (affected == 0) {
                 continue;
             }
-            resubmitted += submit(kbArticle);
+            resubmitted += submit(kbArticle, tenantId);
         }
-        log.warn("知识库索引补偿扫描，scanned={},resubmitted={}", stale.size(), resubmitted);
+        log.warn("知识库索引补偿扫描, tenantId={}, scanned={}, resubmitted={}",
+                tenantId, stale.size(), resubmitted);
     }
 
     /**
-     * 按当前状态重投对应入口。
+     * 按当前状态重投对应入口，异步任务内恢复租户上下文。
      *
      * @param kbArticle 待重投文章
+     * @param tenantId  租户 ID
      * @return 投递成功返回 1，被拒返回 0
      */
-    private int submit(KbArticle kbArticle) {
+    private int submit(KbArticle kbArticle, Long tenantId) {
         boolean parsing = KbArticleStatus.PARSING.name().equals(kbArticle.getStatus());
         try {
-            if (parsing) {
-                kbIndexExecutor.execute(() -> kbIndexService.parseAndIndex(kbArticle.getId()));
-            } else {
-                kbIndexExecutor.execute(() -> kbIndexService.index(kbArticle.getId()));
-            }
+            kbIndexExecutor.execute(() -> runWithTenant(tenantId, kbArticle.getId(), parsing));
             return 1;
         } catch (RejectedExecutionException e) {
             // 池满时不改状态：updated_at 已续租，下一轮窗口再试
             log.warn("知识库索引补偿投递被拒，articleId={}，status={}", kbArticle.getId(), kbArticle.getStatus());
             return 0;
+        }
+    }
+
+    /**
+     * 在线程池线程内恢复租户上下文后执行索引，执行完立即清理。
+     *
+     * @param tenantId  租户 ID
+     * @param articleId 文章 ID
+     * @param parsing   true 走解析入口，false 走重建索引入口
+     */
+    private void runWithTenant(Long tenantId, Long articleId, boolean parsing) {
+        TenantContext.set(tenantId, TenantResolver.TYPE_TENANT, null);
+        try {
+            if (parsing) {
+                kbIndexService.parseAndIndex(articleId);
+            } else {
+                kbIndexService.index(articleId);
+            }
+        } finally {
+            TenantContext.clear();
         }
     }
 }

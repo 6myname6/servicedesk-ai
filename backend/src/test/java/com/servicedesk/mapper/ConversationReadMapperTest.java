@@ -1,5 +1,7 @@
 package com.servicedesk.mapper;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.servicedesk.entity.Conversation;
 import com.servicedesk.entity.ConversationMessage;
@@ -28,7 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @Transactional
-class ConversationReadMapperTest {
+class ConversationReadMapperTest extends TenantTestSupport {
 
   /** 参与方 A，每个用例独立生成，避免命中库中既有会话。 */
   private Long userA;

@@ -1,5 +1,7 @@
 package com.servicedesk.mapper;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.servicedesk.entity.Conversation;
 import com.servicedesk.entity.ConversationMessage;
 import com.servicedesk.entity.enums.ConversationType;
@@ -25,7 +27,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @SpringBootTest
 @Transactional
-class ConversationMessageMapperTest {
+class ConversationMessageMapperTest extends TenantTestSupport {
 
   /** 会话 Mapper。 */
   @Autowired

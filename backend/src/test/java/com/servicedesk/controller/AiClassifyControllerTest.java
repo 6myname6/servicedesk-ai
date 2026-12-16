@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.entity.enums.Role;
@@ -39,7 +41,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-class AiClassifyControllerTest {
+class AiClassifyControllerTest extends TenantTestSupport {
 
   /** MockMvc 入口。 */
   @Autowired
@@ -178,7 +180,7 @@ class AiClassifyControllerTest {
    */
   private String bearer() {
     LoginUser user = new LoginUser(7L, "ut_classify", "分类测试账号", Role.REPORTER.name(), null);
-    String token = jwtUtil.generate(user);
+    String token = jwtUtil.generate(user, testTenant().getId(), testTenant().getType(), testTenant().getCode());
     activeLoginStore.bind(user.id(), token);
     activeLoginUserIds.add(user.id());
     return "Bearer " + token;

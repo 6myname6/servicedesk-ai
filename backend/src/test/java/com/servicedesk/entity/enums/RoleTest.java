@@ -26,25 +26,25 @@ class RoleTest {
   private static final int UNAUTHORIZED = 401;
 
   /**
-   * 四个常量名必须与 {@code sys_user.role} 的存储值逐字一致。
+   * 五个常量名必须与 {@code sys_user.role} 的存储值逐字一致。
    *
    * <p>
    * 改名不会编译失败，只会让线上所有角色判断同时失效，因此必须由测试盯住。
    * </p>
    */
   @Test
-  @DisplayName("枚举名与存储值：四个常量名逐字固定")
+  @DisplayName("枚举名与存储值：五个常量名逐字固定")
   void shouldKeepStorageCompatibleNames() {
     assertThat(Role.values())
         .extracting(Enum::name)
-        .containsExactly("REPORTER", "ENGINEER", "SUPERVISOR", "ADMIN");
+        .containsExactly("REPORTER", "ENGINEER", "SUPERVISOR", "ADMIN", "PLATFORM_ADMIN");
   }
 
   /**
    * 合法值往返：每个角色用自身 name() 解析都应还原为同一常量。
    */
   @Test
-  @DisplayName("合法值：四个角色均可往返解析")
+  @DisplayName("合法值：五个角色均可往返解析")
   void shouldResolveEveryRole() {
     for (Role role : Role.values()) {
       assertThat(Role.from(role.name())).isEqualTo(role);

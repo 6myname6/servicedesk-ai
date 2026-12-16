@@ -3,6 +3,7 @@ package com.servicedesk.service.support;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.common.utils.RedisAtomicCounter;
 import com.servicedesk.mapper.TicketNoMapper;
+import com.servicedesk.support.TenantTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,7 +47,7 @@ import static org.mockito.Mockito.when;
  * </p>
  */
 @SpringBootTest
-class TicketNoGeneratorTest {
+class TicketNoGeneratorTest extends TenantTestSupport {
 
   /** 业务时区，与 {@code TimeConfig} 保持一致。 */
   private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
@@ -265,8 +266,9 @@ class TicketNoGeneratorTest {
    */
   private void insertTicket(String ticketNo) {
     jdbcTemplate.update(
-        "INSERT INTO ticket (ticket_no, title, description, customer_id, reporter_id) VALUES (?, ?, ?, ?, ?)",
-        ticketNo, "降级用例工单", "用于验证降级取号", 1L, 1L);
+        "INSERT INTO ticket (tenant_id, ticket_no, title, description, customer_id, reporter_id)"
+            + " VALUES (?, ?, ?, ?, ?, ?)",
+        testTenant().getId(), ticketNo, "降级用例工单", "用于验证降级取号", 1L, 1L);
   }
 
   /**

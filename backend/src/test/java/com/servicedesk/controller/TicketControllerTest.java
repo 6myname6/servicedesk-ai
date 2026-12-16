@@ -1,5 +1,7 @@
 package com.servicedesk.controller;
 
+import com.servicedesk.support.TenantTestSupport;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -70,7 +72,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @Transactional
-class TicketControllerTest {
+class TicketControllerTest extends TenantTestSupport {
 
   /** 测试用明文密码，满足 sys_user 的存储要求，用例不校验密码。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
@@ -505,7 +507,7 @@ class TicketControllerTest {
   private String bearerOf(SysUser user) {
     LoginUser loginUser = new LoginUser(user.getId(), user.getUsername(), user.getDisplayName(),
         user.getRole(), user.getTeamId());
-    String token = jwtUtil.generate(loginUser);
+    String token = jwtUtil.generate(loginUser, testTenant().getId(), testTenant().getType(), testTenant().getCode());
     activeLoginStore.bind(loginUser.id(), token);
     activeLoginUserIds.add(loginUser.id());
     return "Bearer " + token;

@@ -4,11 +4,14 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
+import com.servicedesk.common.tenant.TenantResolver;
 import com.servicedesk.dto.request.auth.ChangePasswordRequest;
 import com.servicedesk.dto.request.auth.LoginRequest;
 import com.servicedesk.entity.Customer;
 import com.servicedesk.entity.SysUser;
 import com.servicedesk.entity.Team;
+import com.servicedesk.entity.Tenant;
 import com.servicedesk.mapper.CustomerMapper;
 import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.mapper.TeamMapper;
@@ -48,6 +51,9 @@ public class AuthServiceImpl implements AuthService {
     /** 启用状态的取值，对应 sys_user.status。 */
     private static final int STATUS_ENABLED = 1;
 
+    /** 平台管理员角色，只允许出现在平台租户。 */
+    private static final String ROLE_PLATFORM_ADMIN = "PLATFORM_ADMIN";
+
     /** 用户账号 Mapper。 */
     private final SysUserMapper sysUserMapper;
 
@@ -70,6 +76,8 @@ public class AuthServiceImpl implements AuthService {
     private final PasswordEncoder passwordEncoder;
     /** 登录频控器，按账号与客户端 IP 两个维度限制失败次数。 */
     private final LoginRateLimiter loginRateLimiter;
+    /** 租户解析器，按企业编码定位租户并校验状态。 */
+    private final TenantResolver tenantResolver;
 
     /**
      * 用户名密码登录。
@@ -88,53 +96,89 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public LoginVO login(LoginRequest request, String clientIp) {
         String username = request.getUsername();
+        // 先解析租户并写入上下文：后续查账号、限流计数、回填团队/客户名都自动限定在本租户
+        Tenant tenant = tenantResolver.requireActiveByCode(request.getTenantCode());
+        TenantContext.set(tenant.getId(), tenant.getType(), tenant.getCode());
         try {
-            loginRateLimiter.checkUserLocked(username);
-            loginRateLimiter.checkIpLocked(clientIp);
-        } catch (BusinessException e) {
-            throw e;
-        } catch (DataAccessException e) {
-            log.error("登录频控不可用, username={}, ip={}", username, clientIp, e);
-            throw new BusinessException(503, "服务暂时不可用，请稍后重试");
-        }
+            try {
+                loginRateLimiter.checkUserLocked(username);
+                loginRateLimiter.checkIpLocked(clientIp);
+            } catch (BusinessException e) {
+                throw e;
+            } catch (DataAccessException e) {
+                log.error("登录频控不可用, tenantCode={}, username={}, ip={}", tenant.getCode(), username, clientIp, e);
+                throw new BusinessException(503, "服务暂时不可用，请稍后重试");
+            }
 
-        SysUser user = sysUserMapper.selectOne(Wrappers.<SysUser>lambdaQuery()
-                .eq(SysUser::getUsername, username));
+            SysUser user = sysUserMapper.selectOne(Wrappers.<SysUser>lambdaQuery()
+                    .eq(SysUser::getUsername, username));
 
-        if (user == null) {
-            log.warn("登录失败：用户名或密码错误, username={}, ip={}", username, clientIp);
-            recordFailureQuietly(username, clientIp);
-            throw new BusinessException(401, "用户名或密码错误");
-        }
-        if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-            log.warn("登录失败：密码错误, userId={}, username={}, ip={}", user.getId(), username, clientIp);
-            recordFailureQuietly(username, clientIp);
-            throw new BusinessException(401, "用户名或密码错误");
-        }
+            if (user == null) {
+                log.warn("登录失败：用户名或密码错误, tenantCode={}, username={}, ip={}",
+                        tenant.getCode(), username, clientIp);
+                recordFailureQuietly(username, clientIp);
+                throw new BusinessException(401, "企业编码或账号密码错误");
+            }
+            if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
+                log.warn("登录失败：密码错误, tenantCode={}, userId={}, username={}, ip={}",
+                        tenant.getCode(), user.getId(), username, clientIp);
+                recordFailureQuietly(username, clientIp);
+                throw new BusinessException(401, "企业编码或账号密码错误");
+            }
 
-        // 检查账号状态
-        if (user.getStatus() == null || user.getStatus() != STATUS_ENABLED) {
-            log.warn("登录被拒绝：账号已停用, userId={}, username={}", user.getId(), user.getUsername());
-            throw new BusinessException(403, "账号已停用，请联系管理员");
-        }
-        LoginUser loginUser = new LoginUser(
-                user.getId(), user.getUsername(), user.getDisplayName(), user.getRole(), user.getTeamId());
+            // 检查账号状态
+            if (user.getStatus() == null || user.getStatus() != STATUS_ENABLED) {
+                log.warn("登录被拒绝：账号已停用, tenantCode={}, userId={}, username={}",
+                        tenant.getCode(), user.getId(), user.getUsername());
+                throw new BusinessException(403, "账号已停用，请联系管理员");
+            }
+            assertRoleMatchesTenant(user, tenant);
 
-        String token = jwtUtil.generate(loginUser);
-        try {
-            activeLoginStore.bind(user.getId(), token);
-        } catch (DataAccessException e) {
-            log.error("登录失败：有效登录指纹写入失败, userId={}", user.getId(), e);
-            throw new BusinessException(503, "服务暂时不可用，请稍后重试");
-        }
-        loginRateLimiter.clearOnSuccess(user.getUsername());
-        log.info("登录成功, userId={}, username={}, role={}", user.getId(), user.getUsername(), user.getRole());
+            LoginUser loginUser = new LoginUser(
+                    user.getId(), user.getUsername(), user.getDisplayName(), user.getRole(), user.getTeamId());
 
-        return LoginVO.builder()
-                .token(token)
-                .expiresIn(jwtUtil.getExpireSeconds())
-                .user(toUserVO(user))
-                .build();
+            String token = jwtUtil.generate(loginUser, tenant.getId(), tenant.getType(), tenant.getCode());
+            try {
+                activeLoginStore.bind(user.getId(), token);
+            } catch (DataAccessException e) {
+                log.error("登录失败：有效登录指纹写入失败, userId={}", user.getId(), e);
+                throw new BusinessException(503, "服务暂时不可用，请稍后重试");
+            }
+            loginRateLimiter.clearOnSuccess(user.getUsername());
+            log.info("登录成功, tenantCode={}, userId={}, username={}, role={}",
+                    tenant.getCode(), user.getId(), user.getUsername(), user.getRole());
+
+            return LoginVO.builder()
+                    .token(token)
+                    .expiresIn(jwtUtil.getExpireSeconds())
+                    .user(toUserVO(user))
+                    .build();
+        } finally {
+            // 登录接口不在鉴权拦截器范围内，必须在本方法内清理，避免线程复用时串租户
+            TenantContext.clear();
+        }
+    }
+
+    /**
+     * 校验账号角色与租户类型一致。
+     *
+     * <p>
+     * 平台租户只允许 {@code PLATFORM_ADMIN}，普通租户不允许该角色。两者都是服务端数据，
+     * 出现不一致说明数据被绕过接口直接改过；统一按登录凭证错误处理，不向调用方暴露内部状态。
+     * </p>
+     *
+     * @param user   用户实体
+     * @param tenant 已校验为启用中的租户
+     * @throws BusinessException 角色与租户类型不匹配时抛出 401
+     */
+    private void assertRoleMatchesTenant(SysUser user, Tenant tenant) {
+        boolean isPlatformRole = ROLE_PLATFORM_ADMIN.equals(user.getRole());
+        boolean isPlatformTenant = TenantResolver.TYPE_PLATFORM.equals(tenant.getType());
+        if (isPlatformRole != isPlatformTenant) {
+            log.warn("登录被拒绝：账号角色与租户类型不匹配, tenantCode={}, userId={}, role={}, tenantType={}",
+                    tenant.getCode(), user.getId(), user.getRole(), tenant.getType());
+            throw new BusinessException(401, "企业编码或账号密码错误");
+        }
     }
 
     /**
@@ -259,6 +303,8 @@ public class AuthServiceImpl implements AuthService {
         }
         return UserVO.builder()
                 .id(user.getId())
+                .tenantId(TenantContext.get())
+                .tenantCode(TenantContext.getCode())
                 .username(user.getUsername())
                 .displayName(user.getDisplayName())
                 .role(user.getRole())

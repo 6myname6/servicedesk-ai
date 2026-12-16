@@ -138,7 +138,7 @@ public class KbIndexServiceImpl implements KbIndexService {
         if (drafts.isEmpty()) {
             throw new BusinessException(400, "正文没有可索引内容，请补充内容后重建索引");
         }
-        List<KbChunk> chunks = toChunks(articleId, drafts);
+        List<KbChunk> chunks = toChunks(article, drafts);
         kbChunkMapper.deleteByArticleId(articleId);
         for (List<KbChunk> batch : partition(chunks, aiProperties.embedding().batchSize())) {
             kbChunkMapper.insertBatch(batch);
@@ -163,14 +163,17 @@ public class KbIndexServiceImpl implements KbIndexService {
      *
      * <p>
      * 所有批次复用同一个 {@link AiCallContext}：一次重建在 {@code llm_call} 里是同一 traceId，
-     * 排障时能把多批调用串起来。
+     * 排障时能把多批调用串起来。租户归属从文章复制：分块表在 PG，不经过
+     * {@code TenantLineHandler}，必须显式写入，否则租户隔离与检索过滤都无从谈起。
      * </p>
      *
-     * @param articleId 文章 ID
-     * @param drafts    分块草稿
+     * @param article 已确认处于 INDEXING 的文章，带租户与 ID
+     * @param drafts  分块草稿
      * @return 带向量的分块
      */
-    private List<KbChunk> toChunks(Long articleId, List<Draft> drafts) {
+    private List<KbChunk> toChunks(KbArticle article, List<Draft> drafts) {
+        Long articleId = article.getId();
+        Long tenantId = article.getTenantId();
         AiCallContext context = AiCallContext.of(AiScene.EMBEDDING, null);
         int batchSize = aiProperties.embedding().batchSize();
         List<KbChunk> chunks = new ArrayList<>(drafts.size());
@@ -182,6 +185,7 @@ public class KbIndexServiceImpl implements KbIndexService {
             for (int i = 0; i < batch.size(); i++) {
                 KbChunker.Draft draft = batch.get(i);
                 KbChunk chunk = new KbChunk();
+                chunk.setTenantId(tenantId);
                 chunk.setArticleId(articleId);
                 chunk.setChunkNo(draft.chunkNo());
                 chunk.setHeading(draft.heading());

@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.servicedesk.common.api.PageResult;
 import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.dto.request.admin.UserCreateRequest;
 import com.servicedesk.dto.request.admin.UserQueryRequest;
 import com.servicedesk.dto.request.admin.UserUpdateRequest;
@@ -135,6 +136,8 @@ public class UserAdminServiceImpl implements UserAdminService {
     String customerName = requireCustomer(customerId);
 
     SysUser user = new SysUser();
+    // 租户由服务端上下文决定，接口入参不接收 tenantId，避免越权往其他租户建账号
+    user.setTenantId(TenantContext.getRequiredId());
     user.setUsername(username);
     user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
     user.setDisplayName(request.getDisplayName().trim());
@@ -446,6 +449,8 @@ public class UserAdminServiceImpl implements UserAdminService {
   private UserVO toVO(SysUser user, String teamName, String customerName) {
     return UserVO.builder()
         .id(user.getId())
+        .tenantId(TenantContext.get())
+        .tenantCode(TenantContext.getCode())
         .username(user.getUsername())
         .displayName(user.getDisplayName())
         .role(user.getRole())

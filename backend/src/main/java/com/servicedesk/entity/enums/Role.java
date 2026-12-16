@@ -7,7 +7,7 @@ import com.servicedesk.common.exception.BusinessException;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 系统角色（4 种）。
+ * 系统角色（5 种）。
  *
  * <p>
  * 属于枚举字典层……
@@ -22,8 +22,10 @@ public enum Role {
     ENGINEER,
     /** 主管：可见本团队工单 */
     SUPERVISOR,
-    /** 管理员：拥有所有权限 */
-    ADMIN;
+    /** 管理员：拥有租户内所有权限 */
+    ADMIN,
+    /** 平台管理员：只管理租户生命周期，不参与任何租户内业务 */
+    PLATFORM_ADMIN;
 
     /**
      * 将字符串转换为 Role 枚举值。

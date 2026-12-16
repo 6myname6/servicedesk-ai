@@ -34,6 +34,9 @@ class KbChunkMapperTest {
     /** 测试专用文章 ID，避开演示数据；MySQL 侧允许不存在，这是跨库逻辑外键。 */
     private static final long ARTICLE_ID = 990001L;
 
+    /** 测试专用租户 ID，PG 侧是逻辑外键，不与 MySQL 的 tenant 表建立物理约束。 */
+    private static final long TENANT_ID = 990001L;
+
     /** 与 {@code kb_chunk.embedding vector(1024)} 一致，维度错会被 PG 直接拒绝。 */
     private static final int DIMENSIONS = 1024;
 
@@ -151,6 +154,7 @@ class KbChunkMapperTest {
      */
     private KbChunk chunk(int chunkNo, String heading, String content) {
         KbChunk chunk = new KbChunk();
+        chunk.setTenantId(TENANT_ID);
         chunk.setArticleId(ARTICLE_ID);
         chunk.setChunkNo(chunkNo);
         chunk.setHeading(heading);

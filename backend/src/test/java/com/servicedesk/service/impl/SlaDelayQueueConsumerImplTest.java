@@ -143,7 +143,7 @@ class SlaDelayQueueConsumerImplTest {
      * @return 到期消息
      */
     private DueMessage due(Long ticketId, String type) {
-        return new DueMessage(new SlaDelayQueueMessage(ticketId, type, 1_800_000_000_000L),
+        return new DueMessage(new SlaDelayQueueMessage(1L, ticketId, type, 1_800_000_000_000L),
                 1_800_000_000_000L);
     }
 }

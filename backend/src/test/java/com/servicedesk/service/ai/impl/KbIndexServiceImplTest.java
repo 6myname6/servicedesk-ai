@@ -32,6 +32,7 @@ import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.KbIndexService;
 import com.servicedesk.service.support.KbDocumentTextExtractor;
 import com.servicedesk.storage.FileStorageService;
+import com.servicedesk.support.TenantTestSupport;
 
 /**
  * 知识库索引服务的集成测试（K-02）。
@@ -50,7 +51,7 @@ import com.servicedesk.storage.FileStorageService;
  */
 @SpringBootTest
 @Transactional
-class KbIndexServiceImplTest {
+class KbIndexServiceImplTest extends TenantTestSupport {
 
     /** 上传文档的 COS 地址，扩展名决定走哪种抽取器。 */
     private static final String FILE_URL = "https://cos.example.com/kb/202612/abc.pdf";

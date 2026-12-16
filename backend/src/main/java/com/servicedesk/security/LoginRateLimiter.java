@@ -1,6 +1,7 @@
 package com.servicedesk.security;
 
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.RedisAtomicCounter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -84,7 +85,7 @@ public class LoginRateLimiter {
    * @throws BusinessException 失败次数达到上限时抛出，状态码 429
    */
   public void checkUserLocked(String username) {
-    assertNotLocked(USER_KEY_PREFIX + username, MAX_USER_FAIL_ATTEMPTS, "username=" + username);
+    assertNotLocked(userKey(username), MAX_USER_FAIL_ATTEMPTS, "username=" + username);
   }
 
   /**
@@ -113,7 +114,7 @@ public class LoginRateLimiter {
    * @param clientIp 客户端 IP，不能为空白
    */
   public void recordFailure(String username, String clientIp) {
-    Long userFailCount = redisAtomicCounter.incrWithTtl(USER_KEY_PREFIX + username, WINDOW_SECONDS);
+    Long userFailCount = redisAtomicCounter.incrWithTtl(userKey(username), WINDOW_SECONDS);
     Long ipFailCount = redisAtomicCounter.incrWithTtl(IP_KEY_PREFIX + clientIp, WINDOW_SECONDS);
     log.warn("登录失败计数, username={}, userFailCount={}, ip={}, ipFailCount={}",
         username, userFailCount, clientIp, ipFailCount);
@@ -130,7 +131,25 @@ public class LoginRateLimiter {
    * @param username 登录成功的登录名
    */
   public void clearOnSuccess(String username) {
-    stringRedisTemplate.delete(USER_KEY_PREFIX + username);
+    stringRedisTemplate.delete(userKey(username));
+  }
+
+  /**
+   * 拼接账号维度计数键，带租户段避免同名账号跨租户互相锁死。
+   *
+   * <p>
+   * 租户从 {@link TenantContext} 读取：登录流程在解析租户后、限流检查前写入上下文；
+   * 上下文为空（例如单元测试直接调用）时退化为不带租户段的旧键，行为不变。
+   * </p>
+   *
+   * @param username 登录名
+   * @return 账号维度计数键
+   */
+  private String userKey(String username) {
+    Long tenantId = TenantContext.get();
+    return tenantId == null
+        ? USER_KEY_PREFIX + username
+        : USER_KEY_PREFIX + tenantId + ":" + username;
   }
 
   /**

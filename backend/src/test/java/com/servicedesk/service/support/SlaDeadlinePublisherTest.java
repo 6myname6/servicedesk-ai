@@ -6,6 +6,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -15,6 +16,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.RedisConnectionFailureException;
 
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.SlaDelayQueue;
 import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.sladelayqueue.SlaDelayQueueMessage;
@@ -46,6 +48,9 @@ class SlaDeadlinePublisherTest {
     /** 固定时钟：2026-11-27 10:00:00 +08:00。 */
     private static final Clock FIXED_CLOCK = Clock.fixed(Instant.parse("2026-11-27T02:00:00Z"), ZONE);
 
+    /** 投递消息必须携带的租户 ID，取自租户上下文。 */
+    private static final long TENANT_ID = 42L;
+
     /** 延迟队列，仅验证被调用的消息内容，不写真实 Redis。 */
     @Mock
     private SlaDelayQueue slaDelayQueue;
@@ -59,6 +64,16 @@ class SlaDeadlinePublisherTest {
     @BeforeEach
     void setUp() {
         publisher = new SlaDeadlinePublisher(slaDelayQueue, FIXED_CLOCK);
+        // 投递器从租户上下文取 tenantId，缺失时按「调用方漏配」直接跳过，不产生消息
+        TenantContext.set(TENANT_ID, "TENANT", "acme");
+    }
+
+    /**
+     * 用例结束后清理线程上下文，避免影响同线程的后续用例。
+     */
+    @AfterEach
+    void tearDown() {
+        TenantContext.clear();
     }
 
     /**
@@ -78,6 +93,7 @@ class SlaDeadlinePublisherTest {
         assertThat(messages).extracting(SlaDelayQueueMessage::escalationType)
                 .containsExactly("RESPONSE", "RESOLVE");
         assertThat(messages).extracting(SlaDelayQueueMessage::ticketId).containsOnly(7L);
+        assertThat(messages).extracting(SlaDelayQueueMessage::tenantId).containsOnly(TENANT_ID);
         assertThat(messages.get(0).deadlineEpochMilli())
                 .isEqualTo(base.plusMinutes(30).atZone(ZONE).toInstant().toEpochMilli());
         assertThat(messages.get(1).deadlineEpochMilli())

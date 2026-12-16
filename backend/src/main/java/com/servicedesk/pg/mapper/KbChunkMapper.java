@@ -46,9 +46,9 @@ public interface KbChunkMapper {
      */
     @Insert("""
             <script>
-            INSERT INTO kb_chunk(article_id, chunk_no, heading, content, token_count, embedding) VALUES
+            INSERT INTO kb_chunk(tenant_id, article_id, chunk_no, heading, content, token_count, embedding) VALUES
             <foreach collection='chunks' item='c' separator=','>
-            (#{c.articleId}, #{c.chunkNo}, #{c.heading}, #{c.content}, #{c.tokenCount},
+            (#{c.tenantId}, #{c.articleId}, #{c.chunkNo}, #{c.heading}, #{c.content}, #{c.tokenCount},
             CAST(#{c.embedding,jdbcType=VARCHAR} AS vector))
             </foreach>
             </script>

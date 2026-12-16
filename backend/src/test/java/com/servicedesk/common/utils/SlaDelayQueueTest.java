@@ -76,7 +76,7 @@ class SlaDelayQueueTest {
     @DisplayName("到点消息：搬运后可取出")
     void shouldPromoteDueMessage() {
         long deadline = System.currentTimeMillis() - 1_000;
-        queue.enqueue(new SlaDelayQueueMessage(101L, "RESPONSE", deadline));
+        queue.enqueue(new SlaDelayQueueMessage(1L, 101L, "RESPONSE", deadline));
 
         assertThat(queue.promoteDue(10)).isEqualTo(1);
 
@@ -94,7 +94,7 @@ class SlaDelayQueueTest {
     @Test
     @DisplayName("未到点消息：不搬运")
     void shouldNotPromoteFutureMessage() {
-        queue.enqueue(new SlaDelayQueueMessage(102L, "RESOLVE", System.currentTimeMillis() + 60_000));
+        queue.enqueue(new SlaDelayQueueMessage(1L, 102L, "RESOLVE", System.currentTimeMillis() + 60_000));
 
         assertThat(queue.promoteDue(10)).isZero();
         assertThat(queue.takeReady(0)).isNull();
@@ -107,8 +107,8 @@ class SlaDelayQueueTest {
     @DisplayName("重复投递：同一成员只搬运一次")
     void shouldKeepSingleMemberOnDuplicateEnqueue() {
         long deadline = System.currentTimeMillis() - 1;
-        queue.enqueue(new SlaDelayQueueMessage(103L, "RESPONSE", deadline));
-        queue.enqueue(new SlaDelayQueueMessage(103L, "RESPONSE", deadline));
+        queue.enqueue(new SlaDelayQueueMessage(1L, 103L, "RESPONSE", deadline));
+        queue.enqueue(new SlaDelayQueueMessage(1L, 103L, "RESPONSE", deadline));
 
         assertThat(queue.promoteDue(10)).isEqualTo(1);
     }
@@ -146,9 +146,9 @@ class SlaDelayQueueTest {
     @Test
     @DisplayName("处理失败：deadLetter 保留成员")
     void shouldStoreDeadLetterMessage() {
-        queue.deadLetter(new SlaDelayQueueMessage(104L, "RESOLVE", 0L), "处理失败");
+        queue.deadLetter(new SlaDelayQueueMessage(1L, 104L, "RESOLVE", 0L), "处理失败");
 
-        assertThat(redis.opsForZSet().range(DEAD_KEY, 0, -1)).contains("104:RESOLVE:0");
+        assertThat(redis.opsForZSet().range(DEAD_KEY, 0, -1)).contains("1:104:RESOLVE:0");
     }
 
     /**
