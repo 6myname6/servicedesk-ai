@@ -24,6 +24,8 @@ import com.servicedesk.mapper.SysUserMapper;
 import com.servicedesk.support.TenantTestSupport;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -202,6 +204,81 @@ class AuthTenantLoginTest extends TenantTestSupport {
 
     loggedInUserIds.add(firstUser.getId());
     loggedInUserIds.add(secondUser.getId());
+  }
+
+  /**
+   * 租户生命周期：停用后登录 403、旧 token 下一次请求 401，重新启用后登录恢复。
+   *
+   * <p>
+   * 走完整平台接口而不是直接改库：状态变更必须同时失效状态缓存，
+   * 否则旧 token 会在缓存过期前继续放行，这条用例正是守这个口径。
+   * </p>
+   *
+   * @throws Exception MockMvc 调用异常
+   */
+  @Test
+  @DisplayName("租户生命周期：停用后登录 403、旧 token 401，重新启用后恢复")
+  void shouldSuspendAndReactivateTenant() throws Exception {
+    Tenant tenant = insertExtraTenant("life", TenantResolver.STATUS_ACTIVE);
+    SysUser admin = new SysUser();
+    admin.setUsername("life_" + Long.toString(System.nanoTime(), 36));
+    admin.setPasswordHash(passwordEncoder.encode(RAW_PASSWORD));
+    admin.setDisplayName("生命周期管理员");
+    admin.setRole("ADMIN");
+    admin.setStatus(1);
+    runAsTenant(tenant, () -> sysUserMapper.insert(admin));
+
+    String tenantToken = loginAndGetToken(tenant.getCode(), admin.getUsername(), RAW_PASSWORD);
+    String platformToken = loginAndGetToken("platform", "admin", SEED_ADMIN_PASSWORD);
+
+    mockMvc.perform(patch("/platform/tenants/{id}/status", tenant.getId())
+            .header("Authorization", "Bearer " + platformToken)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"status\":\"SUSPENDED\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("SUSPENDED"));
+
+    mockMvc.perform(post("/auth/login")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(loginBody(tenant.getCode(), admin.getUsername(), RAW_PASSWORD)))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.code").value(403));
+
+    mockMvc.perform(get("/auth/me").header("Authorization", "Bearer " + tenantToken))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.code").value(401));
+
+    mockMvc.perform(patch("/platform/tenants/{id}/status", tenant.getId())
+            .header("Authorization", "Bearer " + platformToken)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"status\":\"ACTIVE\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
+    mockMvc.perform(post("/auth/login")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(loginBody(tenant.getCode(), admin.getUsername(), RAW_PASSWORD)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.data.user.tenantId").value(tenant.getId()));
+  }
+
+  /**
+   * 登录并返回 token，同时登记用户 ID 以便清理有效登录指纹。
+   *
+   * @param tenantCode 企业编码
+   * @param username   登录名
+   * @param password   明文密码
+   * @return token
+   * @throws Exception MockMvc 调用异常
+   */
+  private String loginAndGetToken(String tenantCode, String username, String password) throws Exception {
+    String body = mockMvc.perform(post("/auth/login")
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(loginBody(tenantCode, username, password)))
+        .andExpect(status().isOk())
+        .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+    loggedInUserIds.add(objectMapper.readTree(body).path("data").path("user").path("id").asLong());
+    return objectMapper.readTree(body).path("data").path("token").asText();
   }
 
   /**
