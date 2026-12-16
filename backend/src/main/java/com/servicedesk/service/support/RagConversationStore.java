@@ -8,6 +8,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,7 +22,7 @@ import lombok.extern.slf4j.Slf4j;
  * </p>
  *
  * <p>
- * key 里带 userId，越权拿到的 conversationId 在本用户命名空间下根本不存在，
+ * key 里带租户与 userId：越权拿到的 conversationId 在本租户、本用户命名空间下根本不存在，
  * 因此「查不到」与「不属于本人」落成同一个 404，不泄露会话是否存在。
  * </p>
  *
@@ -146,13 +147,13 @@ public class RagConversationStore {
     }
 
     /**
-     * 拼 Redis key：{@code ai:rag:conv:{userId}:{conversationId}}。
+     * 拼 Redis key：{@code ai:rag:conv:{tenantId}:{userId}:{conversationId}}。
      *
      * @param userId         登录用户 ID
      * @param conversationId 会话 ID
      * @return 完整 key
      */
     private String buildKey(Long userId, String conversationId) {
-        return KEY_PREFIX + userId + ':' + conversationId;
+        return KEY_PREFIX + TenantContext.getRequiredId() + ':' + userId + ':' + conversationId;
     }
 }

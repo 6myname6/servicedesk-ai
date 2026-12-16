@@ -1,10 +1,14 @@
 package com.servicedesk.security;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+
+import com.servicedesk.common.tenant.TenantContext;
 
 import java.util.concurrent.TimeUnit;
 
@@ -29,13 +33,35 @@ class WsTicketStoreTest {
   @Autowired
   private StringRedisTemplate stringRedisTemplate;
 
+  /** 用例租户 ID，签发票据时必须处于租户上下文。 */
+  private static final Long TENANT_ID = 1L;
+
+  /**
+   * 写入租户上下文，票据载荷会带上它。
+   */
+  @BeforeEach
+  void setUp() {
+    TenantContext.set(TENANT_ID, "TENANT", "t1");
+  }
+
+  /**
+   * 清理租户上下文。
+   */
+  @AfterEach
+  void tearDown() {
+    TenantContext.clear();
+  }
+
   @Test
   @DisplayName("票据：签发后可消费一次，二次消费为空")
   void shouldConsumeTicketOnlyOnce() {
     String ticket = wsTicketStore.issue(2L);
 
     assertThat(ticket).startsWith("wst_");
-    assertThat(wsTicketStore.consume(ticket)).isEqualTo(2L);
+    WsTicketPrincipal principal = wsTicketStore.consume(ticket);
+    assertThat(principal).isNotNull();
+    assertThat(principal.userId()).isEqualTo(2L);
+    assertThat(principal.tenantId()).isEqualTo(TENANT_ID);
     assertThat(wsTicketStore.consume(ticket)).isNull();
     assertThat(stringRedisTemplate.hasKey("ws:ticket:" + ticket)).isFalse();
   }

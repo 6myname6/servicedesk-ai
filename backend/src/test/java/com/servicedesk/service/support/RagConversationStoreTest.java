@@ -14,6 +14,7 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 
 /**
  * 问答会话存储的集成测试，走真实 Redis（本地 db0）。
@@ -27,6 +28,9 @@ class RagConversationStoreTest {
 
     /** 会话 key 前缀，与实现约定一致 */
     private static final String KEY_PREFIX = "ai:rag:conv:";
+
+    /** 用例租户 ID，会话 key 必须带租户段 */
+    private static final Long TENANT_ID = 1L;
 
     /** 会话有效期秒数 */
     private static final long TTL_SECONDS = 30L * 60;
@@ -59,6 +63,7 @@ class RagConversationStoreTest {
         redis.afterPropertiesSet();
         store = new RagConversationStore(redis);
         conversationId = UUID.randomUUID().toString();
+        TenantContext.set(TENANT_ID, "TENANT", "t1");
     }
 
     /**
@@ -66,8 +71,9 @@ class RagConversationStoreTest {
      */
     @AfterEach
     void tearDown() {
-        redis.delete(KEY_PREFIX + USER_ID + ':' + conversationId);
-        redis.delete(KEY_PREFIX + 9002L + ':' + conversationId);
+        redis.delete(KEY_PREFIX + TENANT_ID + ':' + USER_ID + ':' + conversationId);
+        redis.delete(KEY_PREFIX + TENANT_ID + ':' + 9002L + ':' + conversationId);
+        TenantContext.clear();
         connectionFactory.destroy();
     }
 
@@ -92,8 +98,22 @@ class RagConversationStoreTest {
 
         List<String> rounds = store.requireRounds(USER_ID, conversationId);
         assertThat(rounds).containsExactly("Q: P1 的响应时限？\nA: 30 分钟内首次响应。");
-        Long ttl = redis.getExpire(KEY_PREFIX + USER_ID + ':' + conversationId);
+        Long ttl = redis.getExpire(KEY_PREFIX + TENANT_ID + ':' + USER_ID + ':' + conversationId);
         assertThat(ttl).isNotNull().isPositive().isLessThanOrEqualTo(TTL_SECONDS);
+    }
+
+    /**
+     * 同一 conversationId 换租户查不到：租户段隔离，统一 404。
+     */
+    @Test
+    @DisplayName("会话：同一 conversationId 其他租户不可见")
+    void shouldIsolateConversationByTenant() {
+        store.appendRound(USER_ID, conversationId, "问题", "答案");
+        TenantContext.set(2L, "TENANT", "t2");
+
+        assertThatThrownBy(() -> store.requireRounds(USER_ID, conversationId))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("会话不存在或已过期");
     }
 
     /**

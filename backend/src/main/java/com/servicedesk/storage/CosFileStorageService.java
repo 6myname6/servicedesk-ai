@@ -5,6 +5,7 @@ import com.qcloud.cos.exception.CosServiceException;
 import com.qcloud.cos.model.COSObject;
 import com.qcloud.cos.model.ObjectMetadata;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -24,7 +25,7 @@ import java.util.regex.Pattern;
  *
  * <p>
  * 属于存储层实现。对象键规则见接口文档「文件上传」约定：
- * {@code {bizType}/{yyyyMM}/{uuid}.{ext}}，其中 {@code yyyyMM} 取业务时区的当前月
+ * {@code tenants/{tenantId}/{bizType}/{yyyyMM}/{uuid}.{ext}}，其中 {@code yyyyMM} 取业务时区的当前月
  * （注入 {@link Clock}，便于单测固定时间）。
  * </p>
  *
@@ -176,7 +177,12 @@ public class CosFileStorageService implements FileStorageService {
   }
 
   /**
-   * 生成对象键：{@code {bizType}/{yyyyMM}/{uuid}.{ext}}。
+   * 生成对象键：{@code tenants/{tenantId}/{bizType}/{yyyyMM}/{uuid}.{ext}}。
+   *
+   * <p>
+   * 租户段必须最前：同一桶内按租户分目录，便于配额统计与批量清理。
+   * 删除与下载都是按 URL 前缀反解对象键，因此历史的无租户前缀对象仍可正常读取。
+   * </p>
    *
    * @param bizType  业务目录
    * @param fileName 原始文件名
@@ -188,7 +194,7 @@ public class CosFileStorageService implements FileStorageService {
     String month = YearMonth.now(clock).format(MONTH_FORMATTER);
     String bizDir = bizType == null ? "other" : bizType.trim().toLowerCase(Locale.ROOT);
     String uuid = UUID.randomUUID().toString().replace("-", "");
-    return bizDir + "/" + month + "/" + uuid + "." + extension;
+    return "tenants/" + TenantContext.getRequiredId() + "/" + bizDir + "/" + month + "/" + uuid + "." + extension;
   }
 
   /**

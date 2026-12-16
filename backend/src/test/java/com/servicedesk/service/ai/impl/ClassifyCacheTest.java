@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
+import com.servicedesk.common.tenant.TenantContext;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -25,6 +27,9 @@ class ClassifyCacheTest {
 
   /** 缓存键前缀，与实现约定一致。 */
   private static final String KEY_PREFIX = "ai:classify:";
+
+  /** 用例租户 ID，缓存键必须带租户段。 */
+  private static final Long TENANT_ID = 1L;
 
   /** 24 小时的秒数。 */
   private static final long TTL_SECONDS = 24L * 60 * 60;
@@ -53,6 +58,7 @@ class ClassifyCacheTest {
     redis = new StringRedisTemplate(connectionFactory);
     redis.afterPropertiesSet();
     cache = new ClassifyCache(redis);
+    TenantContext.set(TENANT_ID, "TENANT", "t1");
   }
 
   /**
@@ -62,6 +68,7 @@ class ClassifyCacheTest {
   void tearDown() {
     writtenKeys.forEach(redis::delete);
     writtenKeys.clear();
+    TenantContext.clear();
     connectionFactory.destroy();
   }
 
@@ -76,10 +83,25 @@ class ClassifyCacheTest {
 
     cache.saveCachedOutput(key, "{\"category\":\"HARDWARE\"}");
 
-    assertThat(key).startsWith(KEY_PREFIX);
+    assertThat(key).startsWith(KEY_PREFIX + TENANT_ID + ":");
     assertThat(cache.findCachedOutput(key)).contains("{\"category\":\"HARDWARE\"}");
     Long ttl = redis.getExpire(key);
     assertThat(ttl).isNotNull().isPositive().isLessThanOrEqualTo(TTL_SECONDS);
+  }
+
+  /**
+   * 相同输入在不同租户下必须生成不同键，避免跨租户复用分类结论。
+   */
+  @Test
+  @DisplayName("缓存：相同输入在不同租户下生成不同键")
+  void shouldIsolateKeyByTenant() {
+    String tenantOneKey = cache.buildKey("空压机异响", "金属摩擦声", "AC-2000", List.of());
+    TenantContext.set(2L, "TENANT", "t2");
+    String tenantTwoKey = cache.buildKey("空压机异响", "金属摩擦声", "AC-2000", List.of());
+
+    assertThat(tenantTwoKey).isNotEqualTo(tenantOneKey);
+    assertThat(tenantOneKey).startsWith(KEY_PREFIX + "1:");
+    assertThat(tenantTwoKey).startsWith(KEY_PREFIX + "2:");
   }
 
   /**

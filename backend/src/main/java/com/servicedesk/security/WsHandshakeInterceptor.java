@@ -55,14 +55,15 @@ public class WsHandshakeInterceptor implements HandshakeInterceptor {
         .getQueryParams()
         .getFirst(TICKET_PARAM);
     try {
-      Long userId = wsTicketStore.consume(ticket);
-      if (userId == null) {
+      WsTicketPrincipal principal = wsTicketStore.consume(ticket);
+      if (principal == null) {
         log.warn("WebSocket 握手被拒绝：票据无效或已使用");
         response.setStatusCode(HttpStatus.UNAUTHORIZED);
         return false;
       }
-      attributes.put(NotificationWebSocketHandler.ATTRIBUTE_USER_ID, userId);
-      log.info("WebSocket 握手通过, userId={}", userId);
+      attributes.put(NotificationWebSocketHandler.ATTRIBUTE_USER_ID, principal.userId());
+      attributes.put(NotificationWebSocketHandler.ATTRIBUTE_TENANT_ID, principal.tenantId());
+      log.info("WebSocket 握手通过, userId={}, tenantId={}", principal.userId(), principal.tenantId());
       return true;
     } catch (DataAccessException e) {
       log.error("WebSocket 握手失败：票据存储不可用", e);

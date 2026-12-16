@@ -11,6 +11,8 @@ import java.util.Optional;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
+import com.servicedesk.common.tenant.TenantContext;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -56,6 +58,12 @@ public class ClassifyCache {
      * 摘要也天然规避了用户输入里的控制字符。
      * </p>
      *
+     * <p>
+     * key 带租户段：相同文字在不同租户下可能对应不同设备档案与字典口径，
+     * 共享缓存会把 A 租户的分类结论复用到 B 租户。形状为
+     * {@code ai:classify:{tenantId}:{hash}}。
+     * </p>
+     *
      * @param title       标题
      * @param description 描述
      * @param deviceModel 设备型号，来自设备档案或空
@@ -70,7 +78,7 @@ public class ClassifyCache {
         if (imageUrls != null && !imageUrls.isEmpty()) {
             sb.append(FIELD_SEPARATOR).append(String.join(",", imageUrls));
         }
-        return AI_CLASSIFY_KEY_PREFIX + sha256(sb.toString());
+        return AI_CLASSIFY_KEY_PREFIX + TenantContext.getRequiredId() + ':' + sha256(sb.toString());
     }
 
     /**

@@ -1,6 +1,8 @@
 package com.servicedesk.common.websocket;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.servicedesk.common.tenant.TenantContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,6 +39,9 @@ class NotificationWebSocketHandlerTest {
   /** 用户 ID。 */
   private static final Long USER_ID = 2L;
 
+  /** 连接所属租户 ID。 */
+  private static final Long TENANT_ID = 1L;
+
   /** 被测处理器。 */
   private NotificationWebSocketHandler handler;
 
@@ -46,6 +51,14 @@ class NotificationWebSocketHandlerTest {
   @BeforeEach
   void setUp() {
     handler = new NotificationWebSocketHandler(new ObjectMapper(), Clock.systemDefaultZone());
+  }
+
+  /**
+   * 清理租户上下文。
+   */
+  @AfterEach
+  void tearDown() {
+    TenantContext.clear();
   }
 
   @Test
@@ -124,17 +137,45 @@ class NotificationWebSocketHandlerTest {
   }
 
   /**
+   * 推送前比对租户：上下文租户与连接绑定租户不一致时不下发。
+   */
+  @Test
+  @DisplayName("租户比对：其他租户的连接不接收推送")
+  void shouldNotSendToSessionOfOtherTenant() throws Exception {
+    WebSocketSession session = buildSession("session-1", TENANT_ID);
+    handler.afterConnectionEstablished(session);
+
+    TenantContext.set(2L, "TENANT", "t2");
+    handler.sendToUser(USER_ID, Map.of("type", "MESSAGE"));
+
+    verify(session, never()).sendMessage(any());
+  }
+
+  /**
    * 构造指定用户的可写连接。
    *
    * @param sessionId 连接 ID
    * @return 连接替身
    */
   private WebSocketSession buildSession(String sessionId) {
+    return buildSession(sessionId, TENANT_ID);
+  }
+
+  /**
+   * 构造指定用户与租户的可写连接。
+   *
+   * @param sessionId 连接 ID
+   * @param tenantId  连接所属租户
+   * @return 连接替身
+   */
+  private WebSocketSession buildSession(String sessionId, Long tenantId) {
     WebSocketSession target = mock(WebSocketSession.class);
     when(target.getId()).thenReturn(sessionId);
     when(target.isOpen()).thenReturn(true);
     when(target.getAttributes())
-        .thenReturn(new HashMap<>(Map.of(NotificationWebSocketHandler.ATTRIBUTE_USER_ID, USER_ID)));
+        .thenReturn(new HashMap<>(Map.of(
+            NotificationWebSocketHandler.ATTRIBUTE_USER_ID, USER_ID,
+            NotificationWebSocketHandler.ATTRIBUTE_TENANT_ID, tenantId)));
     return target;
   }
 }

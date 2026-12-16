@@ -2,6 +2,7 @@ package com.servicedesk.common.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.servicedesk.common.tenant.TenantContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -40,6 +41,9 @@ public class NotificationWebSocketHandler extends TextWebSocketHandler {
   /** 握手成功后写入会话属性的用户 ID 键名。 */
   public static final String ATTRIBUTE_USER_ID = "userId";
 
+  /** 握手成功后写入会话属性的租户 ID 键名，推送前用于比对。 */
+  public static final String ATTRIBUTE_TENANT_ID = "tenantId";
+
   /** 单用户允许的最大连接数。 */
   private static final int MAX_CONNECTIONS_PER_USER = 5;
 
@@ -75,8 +79,9 @@ public class NotificationWebSocketHandler extends TextWebSocketHandler {
   @Override
   public void afterConnectionEstablished(WebSocketSession session) {
     Long userId = userIdOf(session);
-    if (userId == null) {
-      log.warn("WebSocket 连接缺少用户标识，直接关闭, sessionId={}", session.getId());
+    Long tenantId = tenantIdOf(session);
+    if (userId == null || tenantId == null) {
+      log.warn("WebSocket 连接缺少用户或租户标识，直接关闭, sessionId={}", session.getId());
       closeQuietly(session, CloseStatus.NOT_ACCEPTABLE);
       return;
     }
@@ -92,7 +97,7 @@ public class NotificationWebSocketHandler extends TextWebSocketHandler {
         closeQuietly(oldest, CloseStatus.POLICY_VIOLATION);
       }
     }
-    log.info("WebSocket 连接建立, userId={}, connections={}", userId, connections.size());
+    log.info("WebSocket 连接建立, userId={}, tenantId={}, connections={}", userId, tenantId, connections.size());
   }
 
   /**
@@ -129,7 +134,15 @@ public class NotificationWebSocketHandler extends TextWebSocketHandler {
       log.warn("WebSocket 事件序列化失败, userId={}", userId, e);
       return;
     }
-    connections.forEach(session -> sendJson(session, json));
+    // 推送前比对租户：用户 ID 全局唯一，但票据可能签发于租户上下文缺失时，多一层防御
+    Long currentTenantId = TenantContext.get();
+    connections.forEach(session -> {
+      if (currentTenantId != null && !currentTenantId.equals(tenantIdOf(session))) {
+        log.warn("WebSocket 推送被跳过：租户不匹配, userId={}, sessionId={}", userId, session.getId());
+        return;
+      }
+      sendJson(session, json);
+    });
   }
 
   /**
@@ -235,6 +248,17 @@ public class NotificationWebSocketHandler extends TextWebSocketHandler {
   private Long userIdOf(WebSocketSession session) {
     Object value = session.getAttributes().get(ATTRIBUTE_USER_ID);
     return value instanceof Long userId ? userId : null;
+  }
+
+  /**
+   * 从会话中取握手阶段写入的租户 ID。
+   *
+   * @param session 当前连接
+   * @return 租户 ID，缺失时返回 null
+   */
+  private Long tenantIdOf(WebSocketSession session) {
+    Object value = session.getAttributes().get(ATTRIBUTE_TENANT_ID);
+    return value instanceof Long tenantId ? tenantId : null;
   }
 
   /**

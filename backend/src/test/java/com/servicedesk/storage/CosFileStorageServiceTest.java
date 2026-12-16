@@ -4,6 +4,8 @@ import com.qcloud.cos.COSClient;
 import com.qcloud.cos.exception.CosClientException;
 import com.qcloud.cos.model.ObjectMetadata;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -49,6 +51,9 @@ class CosFileStorageServiceTest {
   /** 测试地域。 */
   private static final String REGION = "ap-guangzhou";
 
+  /** 用例租户 ID，对象键必须带租户段。 */
+  private static final Long TENANT_ID = 1L;
+
   /** COS 客户端替身。 */
   @Mock
   private COSClient cos;
@@ -71,6 +76,15 @@ class CosFileStorageServiceTest {
     TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
     properties = new CosProperties(REGION, BUCKET, "secretId", "secretKey", null);
     storageService = new CosFileStorageService(clientProvider, properties, FIXED_CLOCK);
+    TenantContext.set(TENANT_ID, "TENANT", "t1");
+  }
+
+  /**
+   * 清理租户上下文，避免线程复用时串租户。
+   */
+  @AfterEach
+  void tearDown() {
+    TenantContext.clear();
   }
 
   /**
@@ -90,7 +104,7 @@ class CosFileStorageServiceTest {
         any(InputStream.class), metadataCaptor.capture());
 
     String objectKey = keyCaptor.getValue();
-    assertThat(objectKey).matches("ticket/202610/[0-9a-f]{32}\\.jpg");
+    assertThat(objectKey).matches("tenants/" + TENANT_ID + "/ticket/202610/[0-9a-f]{32}\\.jpg");
     assertThat(stored.objectKey()).isEqualTo(objectKey);
     assertThat(stored.url())
         .isEqualTo("https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/" + objectKey);
@@ -111,21 +125,27 @@ class CosFileStorageServiceTest {
 
     StoredFile stored = storageService.upload("kb", "guide.pdf", "application/pdf", new byte[] { 1 });
 
-    assertThat(stored.url()).startsWith("https://cdn.example.com/kb/202610/").endsWith(".pdf");
+    assertThat(stored.url()).startsWith("https://cdn.example.com/tenants/" + TENANT_ID + "/kb/202610/")
+        .endsWith(".pdf");
   }
 
   /**
    * 删除按 URL 反解对象键，调用 COS 删除。
+   *
+   * <p>同时覆盖无租户前缀的历史 URL 与新租户前缀 URL，历史对象必须仍可删除。</p>
    */
   @Test
-  @DisplayName("删除：按 URL 反解对象键并调用 deleteObject")
+  @DisplayName("删除：按 URL 反解对象键并调用 deleteObject，兼容历史无租户前缀 URL")
   void shouldDeleteByUrl() {
     when(clientProvider.getClient()).thenReturn(cos);
-    String url = "https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/ticket/202610/abc.jpg";
 
-    storageService.deleteByUrl(url);
+    storageService.deleteByUrl(
+        "https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/ticket/202610/abc.jpg");
+    storageService.deleteByUrl(
+        "https://" + BUCKET + ".cos." + REGION + ".myqcloud.com/tenants/1/ticket/202610/def.jpg");
 
     verify(cos).deleteObject(BUCKET, "ticket/202610/abc.jpg");
+    verify(cos).deleteObject(BUCKET, "tenants/1/ticket/202610/def.jpg");
   }
 
   /**

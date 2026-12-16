@@ -65,14 +65,15 @@ class WsHandshakeInterceptorTest {
   @Test
   @DisplayName("合法票据：握手通过并把用户 ID 写入会话属性")
   void shouldBindUserWhenTicketValid() {
-    when(wsTicketStore.consume("abc")).thenReturn(2L);
+    when(wsTicketStore.consume("abc")).thenReturn(new WsTicketPrincipal(2L, 9L));
     Map<String, Object> attributes = new HashMap<>();
 
     boolean allowed = interceptor.beforeHandshake(request, response, webSocketHandler, attributes);
 
     assertThat(allowed).isTrue();
     assertThat(attributes)
-        .containsEntry(NotificationWebSocketHandler.ATTRIBUTE_USER_ID, 2L);
+        .containsEntry(NotificationWebSocketHandler.ATTRIBUTE_USER_ID, 2L)
+        .containsEntry(NotificationWebSocketHandler.ATTRIBUTE_TENANT_ID, 9L);
     verifyNoInteractions(response);
   }
 

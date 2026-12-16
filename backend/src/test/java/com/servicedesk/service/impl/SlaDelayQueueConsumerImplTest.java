@@ -8,11 +8,14 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.SlaDelayQueue;
 import com.servicedesk.entity.sladelayqueue.DueMessage;
 import com.servicedesk.entity.sladelayqueue.SlaDelayQueueMessage;
 import com.servicedesk.service.SlaDelayQueueConsumer;
 import com.servicedesk.service.SlaEscalationService;
+
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -136,6 +139,26 @@ class SlaDelayQueueConsumerImplTest {
     }
 
     /**
+     * 租户上下文：消费前按消息恢复，消费结束后清理，池线程不会串租户。
+     */
+    @Test
+    @DisplayName("租户上下文：消费前按消息恢复，消费后清理")
+    void shouldRestoreTenantContextFromMessage() {
+        long tenantId = 77L;
+        when(slaDelayQueue.promoteDue(200)).thenReturn(1);
+        when(slaDelayQueue.takeReady(0)).thenReturn(due(tenantId, 51L, "RESPONSE"), (DueMessage) null);
+        AtomicReference<Long> observedTenantId = new AtomicReference<>();
+        when(slaEscalationService.escalateOne(51L, "RESPONSE")).thenAnswer(invocation -> {
+            observedTenantId.set(TenantContext.get());
+            return true;
+        });
+
+        assertThat(consumer.consumeDue()).isEqualTo(1);
+        assertThat(observedTenantId.get()).isEqualTo(tenantId);
+        assertThat(TenantContext.get()).isNull();
+    }
+
+    /**
      * 构造一条到期消息。
      *
      * @param ticketId 工单 ID
@@ -143,7 +166,19 @@ class SlaDelayQueueConsumerImplTest {
      * @return 到期消息
      */
     private DueMessage due(Long ticketId, String type) {
-        return new DueMessage(new SlaDelayQueueMessage(1L, ticketId, type, 1_800_000_000_000L),
+        return due(1L, ticketId, type);
+    }
+
+    /**
+     * 构造指定租户的到期消息。
+     *
+     * @param tenantId 所属租户 ID
+     * @param ticketId 工单 ID
+     * @param type     升级类型
+     * @return 到期消息
+     */
+    private DueMessage due(Long tenantId, Long ticketId, String type) {
+        return new DueMessage(new SlaDelayQueueMessage(tenantId, ticketId, type, 1_800_000_000_000L),
                 1_800_000_000_000L);
     }
 }
