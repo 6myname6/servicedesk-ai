@@ -93,6 +93,27 @@ public class TenantResolver {
     }
 
     /**
+     * 发送验证码与邮箱注册用：按企业编码解析启用中的租户。
+     *
+     * <p>
+     * 与 {@link #requireActiveByCode} 的区别只在错误码：公开的自助入口不返回 401/403，
+     * 编码不存在与租户停用统一 400，避免调用方把「企业编码写错」误当成登录态问题，
+     * 也避免两种结果拼出「哪个编码真实存在」的探测口径。
+     * </p>
+     *
+     * @param code 企业编码
+     * @return 启用中的租户，不会为 null
+     * @throws BusinessException 编码不存在或租户停用时统一 400
+     */
+    public Tenant requireActiveByCodeForEmailAuth(String code) {
+        Tenant tenant = findByCode(code);
+        if (tenant == null || !STATUS_ACTIVE.equals(tenant.getStatus())) {
+            throw new BusinessException(400, "企业不存在或已停用");
+        }
+        return tenant;
+    }
+
+    /**
      * 请求拦截用：按租户 ID 校验状态，返回租户类型。
      *
      * <p>

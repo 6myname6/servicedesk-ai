@@ -4,3 +4,8 @@ logging:
     com.servicedesk: INFO
   file:
     name: ./logs/servicedesk-ai.log
+
+app:
+  email-code:
+    # 生产必须关闭固定验证码；EmailCodeSender 启动时会校验该组合，开启直接拒绝启动
+    dev-fixed-enabled: false

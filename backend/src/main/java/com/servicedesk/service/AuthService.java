@@ -1,7 +1,11 @@
 package com.servicedesk.service;
 
 import com.servicedesk.dto.request.auth.ChangePasswordRequest;
+import com.servicedesk.dto.request.auth.EmailCodeLoginRequest;
+import com.servicedesk.dto.request.auth.EmailRegisterRequest;
 import com.servicedesk.dto.request.auth.LoginRequest;
+import com.servicedesk.dto.request.auth.SendEmailCodeRequest;
+import com.servicedesk.vo.EmailCodeVO;
 import com.servicedesk.vo.LoginVO;
 import com.servicedesk.vo.UserVO;
 
@@ -30,6 +34,56 @@ public interface AuthService {
    *                                                           账号或 IP 失败次数过多抛 429，Redis 不可用抛 503
    */
   LoginVO login(LoginRequest request, String clientIp);
+
+  /**
+   * 发送邮箱验证码，用于邮箱注册或邮箱验证码登录。
+   *
+   * <p>
+   * 业务规则见开发文档 7.10.1：验证码 6 位、5 分钟有效、单次使用；
+   * 同一邮箱 60 秒冷却、每小时 5 次、每天 10 次；REGISTER 场景邮箱已注册返回 409，
+   * LOGIN 场景为防枚举，邮箱未注册或账号停用也返回 200 但不实际投递。
+   * </p>
+   *
+   * @param request 发送请求，包含企业编码、邮箱与场景
+   * @return 验证码有效期与冷却时间
+   * @throws com.servicedesk.common.exception.BusinessException 企业不存在或停用、场景非法抛 400；
+   *                                                            REGISTER 邮箱已注册抛 409；频控超限抛 429；
+   *                                                            Redis 或邮件通道不可用抛 503
+   */
+  EmailCodeVO sendEmailCode(SendEmailCodeRequest request);
+
+  /**
+   * 邮箱验证码登录。
+   *
+   * <p>
+   * 验证码错误、过期、已使用、尝试超限与邮箱未注册统一返回同一个 400，不区分原因；
+   * 登录成功后的 token 签发与有效登录指纹绑定与用户名密码登录完全一致。
+   * </p>
+   *
+   * @param request 登录请求，包含企业编码、邮箱与验证码
+   * @return token、有效期与用户信息
+   * @throws com.servicedesk.common.exception.BusinessException 企业编码不存在抛 401、企业停用抛 403；
+   *                                                            验证码无效或邮箱未注册抛 400；账号停用抛 403；
+   *                                                            依赖不可用抛 503
+   */
+  LoginVO loginByEmail(EmailCodeLoginRequest request);
+
+  /**
+   * 邮箱验证码注册，注册成功后直接返回 token。
+   *
+   * <p>
+   * 业务规则见开发文档 7.10.3：唯一自助注册入口；角色固定 {@code REPORTER}、团队为空、状态启用，
+   * 不接受客户端自选角色或团队；邮箱与用户名在租户内唯一，冲突返回 409。
+   * 校验顺序为「租户 → 平台租户 → 唯一性 → 验证码 → 写库」，用户名重复时不浪费验证码。
+   * </p>
+   *
+   * @param request 注册请求，包含企业编码、邮箱、验证码、用户名、密码与显示名
+   * @return token、有效期与用户信息
+   * @throws com.servicedesk.common.exception.BusinessException 企业不存在或停用、平台租户抛 400；
+   *                                                            邮箱或用户名重复抛 409；
+   *                                                            验证码无效抛 400；依赖不可用抛 503
+   */
+  LoginVO register(EmailRegisterRequest request);
 
   /**
    * 登出，把当前 token 加入黑名单。

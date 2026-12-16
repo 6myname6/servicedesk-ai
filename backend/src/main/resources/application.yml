@@ -35,6 +35,16 @@ spring:
           max-idle: 8
           min-idle: 0
           max-wait: 2s
+  # 邮箱验证码的真实投递通道：host 有值就会装配 JavaMailSender，发送失败由业务层转 503。
+  # 账号密码与鉴权开关全部走环境变量，仓库里不出现任何邮件账号凭据。
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:25}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_SMTP_STARTTLS:false}
 
 # PostgreSQL 16 + pgvector：只承载 kb_chunk 一张表，与 MySQL 是两个独立数据源，
 # 由 common/config/DataSourceConfig 手工装配（声明自定义 DataSource 后自动配置会整体退出）。
@@ -88,6 +98,22 @@ app:
     allowed-origins: ${WS_ALLOWED_ORIGINS:*}
     # 握手票据有效期（秒），固定 60，见接口文档 3.15
     ticket-ttl-seconds: ${WS_TICKET_TTL_SECONDS:60}
+  # 邮箱验证码规则，业务口径见开发文档 7.10.1 ~ 7.10.3
+  email-code:
+    # 验证码有效期（秒），接口文档 1.4 返回 300
+    expire-seconds: 300
+    # 同一邮箱再次发送的冷却时间（秒），接口文档 1.4 返回 60
+    cooldown-seconds: 60
+    # 同一租户内同一邮箱每小时最多发送次数
+    hourly-limit: 5
+    # 同一租户内同一邮箱每天最多发送次数
+    daily-limit: 10
+    # 同一验证码允许的最大错误次数，达到即作废
+    max-verify-attempts: 5
+    # 仅开发/测试使用：开启后不真实发信，所有邮箱统一用 dev-fixed-code 校验；生产必须关闭
+    dev-fixed-enabled: false
+    # 开发/测试固定验证码，不得出现在日志与响应中
+    dev-fixed-code: "123456"
 
 springdoc:
   api-docs:

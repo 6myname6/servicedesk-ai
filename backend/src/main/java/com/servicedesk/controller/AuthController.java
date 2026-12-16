@@ -3,9 +3,13 @@ package com.servicedesk.controller;
 import com.servicedesk.common.api.Result;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.dto.request.auth.ChangePasswordRequest;
+import com.servicedesk.dto.request.auth.EmailCodeLoginRequest;
+import com.servicedesk.dto.request.auth.EmailRegisterRequest;
 import com.servicedesk.dto.request.auth.LoginRequest;
+import com.servicedesk.dto.request.auth.SendEmailCodeRequest;
 import com.servicedesk.security.ClientIpResolver;
 import com.servicedesk.service.AuthService;
+import com.servicedesk.vo.EmailCodeVO;
 import com.servicedesk.vo.LoginVO;
 import com.servicedesk.vo.UserVO;
 import jakarta.servlet.http.HttpServletRequest;
@@ -60,6 +64,57 @@ public class AuthController {
     String clientIp = clientIpResolver.resolve(httpRequest);
     log.debug("收到登录请求, username={}, ip={}", request.getUsername(), clientIp);
     return Result.success(authService.login(request, clientIp));
+  }
+
+  /**
+   * 发送邮箱验证码，用于邮箱注册或邮箱验证码登录。
+   *
+   * <p>
+   * 权限：公开，已在 {@code WebMvcConfig} 白名单中登记。
+   * 响应只返回有效期与冷却时间，验证码原文不进响应也不进日志。
+   * </p>
+   *
+   * @param request 发送请求，包含企业编码、邮箱与场景
+   * @return 验证码有效期与冷却时间
+   */
+  @PostMapping("/email/code")
+  public Result<EmailCodeVO> sendEmailCode(@RequestBody @Valid SendEmailCodeRequest request) {
+    log.debug("收到发送邮箱验证码请求, tenantCode={}, scene={}", request.getTenantCode(), request.getScene());
+    return Result.success(authService.sendEmailCode(request));
+  }
+
+  /**
+   * 邮箱验证码登录。
+   *
+   * <p>
+   * 权限：公开。登录成功后的响应结构与用户名密码登录完全一致，
+   * 同样受一处登录规则约束（新登录顶掉旧 token）。
+   * </p>
+   *
+   * @param request 登录请求，包含企业编码、邮箱与 6 位验证码
+   * @return token、有效期与用户信息
+   */
+  @PostMapping("/login/email")
+  public Result<LoginVO> loginByEmail(@RequestBody @Valid EmailCodeLoginRequest request) {
+    log.debug("收到邮箱验证码登录请求, tenantCode={}", request.getTenantCode());
+    return Result.success(authService.loginByEmail(request));
+  }
+
+  /**
+   * 邮箱验证码注册。
+   *
+   * <p>
+   * 权限：公开。注册成功即完成登录，响应结构与登录接口一致，前端无需再调登录；
+   * 角色固定为报修人、团队为空，不接受角色与团队参数。
+   * </p>
+   *
+   * @param request 注册请求，包含企业编码、邮箱、验证码、用户名、密码与显示名
+   * @return token、有效期与用户信息
+   */
+  @PostMapping("/register")
+  public Result<LoginVO> register(@RequestBody @Valid EmailRegisterRequest request) {
+    log.debug("收到邮箱注册请求, tenantCode={}, username={}", request.getTenantCode(), request.getUsername());
+    return Result.success(authService.register(request));
   }
 
   /**
