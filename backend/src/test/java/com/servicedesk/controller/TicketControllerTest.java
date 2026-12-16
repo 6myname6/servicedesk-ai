@@ -171,7 +171,7 @@ class TicketControllerTest extends TenantTestSupport {
   @AfterEach
   void tearDown() {
     String datePart = LocalDate.now(clock).format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-    stringRedisTemplate.delete("ticket:seq:" + datePart);
+    stringRedisTemplate.delete("ticket:no:" + testTenant().getId() + ":" + datePart);
   }
 
   /**

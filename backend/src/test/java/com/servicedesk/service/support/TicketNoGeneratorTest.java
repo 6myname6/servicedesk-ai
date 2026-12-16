@@ -1,7 +1,9 @@
 package com.servicedesk.service.support;
 
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.RedisAtomicCounter;
+import com.servicedesk.entity.Tenant;
 import com.servicedesk.mapper.TicketNoMapper;
 import com.servicedesk.support.TenantTestSupport;
 import org.junit.jupiter.api.AfterEach;
@@ -53,7 +55,7 @@ class TicketNoGeneratorTest extends TenantTestSupport {
   private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
   /** 序列键前缀，与生成器内部常量一致，仅用于用例清理。 */
-  private static final String SEQ_KEY_PREFIX = "ticket:seq:";
+  private static final String SEQ_KEY_PREFIX = "ticket:no:";
 
   /** 真实生成器，使用系统时钟，验证 Bean 装配可用。 */
   @Autowired
@@ -105,8 +107,25 @@ class TicketNoGeneratorTest extends TenantTestSupport {
     assertThat(generator.next()).isEqualTo("TK20370304000002");
     assertThat(generator.next()).isEqualTo("TK20370304000003");
 
-    Long ttl = stringRedisTemplate.getExpire(SEQ_KEY_PREFIX + datePart, TimeUnit.SECONDS);
+    Long ttl = stringRedisTemplate.getExpire(SEQ_KEY_PREFIX + testTenant().getId() + ":" + datePart,
+        TimeUnit.SECONDS);
     assertThat(ttl).isNotNull().isGreaterThan(0L);
+  }
+
+  /**
+   * 租户隔离：两个租户在同一天各自从 000001 开始，互不消耗对方号段。
+   */
+  @Test
+  @DisplayName("租户隔离：两个租户各自从 000001 开始")
+  void shouldIsolateSequenceByTenant() {
+    String datePart = "20370311";
+    Tenant other = insertExtraTenant("no", "ACTIVE");
+    trackKey(testTenant().getId(), datePart);
+    trackKey(other.getId(), datePart);
+    TicketNoGenerator generator = generatorAt(fixedClock("2037-03-11T02:00:00Z"));
+
+    assertThat(generator.next()).isEqualTo("TK20370311000001");
+    runAsTenant(other, () -> assertThat(generator.next()).isEqualTo("TK20370311000001"));
   }
 
   /**
@@ -124,12 +143,19 @@ class TicketNoGeneratorTest extends TenantTestSupport {
     int threads = 100;
     ExecutorService pool = Executors.newFixedThreadPool(16);
     CountDownLatch start = new CountDownLatch(1);
+    Tenant tenant = testTenant();
     try {
       List<Future<String>> futures = new ArrayList<>(threads);
       for (int i = 0; i < threads; i++) {
         futures.add(pool.submit(() -> {
-          start.await();
-          return generator.next();
+          // 池线程不继承 ThreadLocal，取号前必须显式补租户上下文
+          TenantContext.set(tenant.getId(), tenant.getType(), tenant.getCode());
+          try {
+            start.await();
+            return generator.next();
+          } finally {
+            TenantContext.clear();
+          }
         }));
       }
       start.countDown();
@@ -245,7 +271,17 @@ class TicketNoGeneratorTest extends TenantTestSupport {
    * @param datePart 日期段，形如 {@code 20370304}
    */
   private void trackKey(String datePart) {
-    touchedKeys.add(SEQ_KEY_PREFIX + datePart);
+    trackKey(testTenant().getId(), datePart);
+  }
+
+  /**
+   * 登记指定租户需要清理的序列键。
+   *
+   * @param tenantId 租户 ID
+   * @param datePart 日期段，形如 {@code 20370304}
+   */
+  private void trackKey(Long tenantId, String datePart) {
+    touchedKeys.add(SEQ_KEY_PREFIX + tenantId + ":" + datePart);
   }
 
   /**

@@ -91,7 +91,13 @@ public interface KbChunkMapper {
      * 唯一形态；把距离包进函数或子查询都会退化成全表扫描。相似度 = 1 - 余弦距离。
      * </p>
      *
+     * <p>
+     * {@code tenant_id} 必须显式写：PG 会话不经过 {@code TenantLineHandler}，
+     * 漏写会把其他租户的分块算进召回名额。条件放在最前，先按租户过滤再排序。
+     * </p>
+     *
      * @param vector    查询向量字面量，1024 维
+     * @param tenantId  当前租户 ID
      * @param threshold 相似度下限，低于该值不参与排序
      * @param limit     召回条数
      * @return 命中的分块，按相似度倒序
@@ -100,14 +106,15 @@ public interface KbChunkMapper {
             SELECT id, article_id, chunk_no, heading, content, created_at,
                    1 - (embedding <=> CAST(#{vector} AS vector)) AS score
             FROM kb_chunk
-            WHERE is_active = 1
+            WHERE tenant_id = #{tenantId}
+              AND is_active = 1
               AND embedding IS NOT NULL
               AND 1 - (embedding <=> CAST(#{vector} AS vector)) >= #{threshold}
             ORDER BY embedding <=> CAST(#{vector} AS vector)
             LIMIT #{limit}
             """)
-    List<KbChunkHit> searchByVector(@Param("vector") String vector, @Param("threshold") double threshold,
-            @Param("limit") int limit);
+    List<KbChunkHit> searchByVector(@Param("vector") String vector, @Param("tenantId") Long tenantId,
+            @Param("threshold") double threshold, @Param("limit") int limit);
 
     /**
      * 关键词召回：pg_trgm 相似度排序，走 GIN 索引。
@@ -118,18 +125,25 @@ public interface KbChunkMapper {
      * 长度不足 3 字的查询召回很弱，这是不装分词扩展的已知代价。
      * </p>
      *
-     * @param keyword 查询词，调用方保证非空
-     * @param limit   召回条数
+     * <p>
+     * {@code tenant_id} 同样必须显式写，原因见 {@link #searchByVector}。
+     * </p>
+     *
+     * @param keyword  查询词，调用方保证非空
+     * @param tenantId 当前租户 ID
+     * @param limit    召回条数
      * @return 命中的分块，按相似度倒序
      */
     @Select("""
             SELECT id, article_id, chunk_no, heading, content, created_at,
                    similarity(content, #{keyword}) AS score
             FROM kb_chunk
-            WHERE is_active = 1
+            WHERE tenant_id = #{tenantId}
+              AND is_active = 1
               AND content % #{keyword}
             ORDER BY score DESC
             LIMIT #{limit}
             """)
-    List<KbChunkHit> searchByKeyword(@Param("keyword") String keyword, @Param("limit") int limit);
+    List<KbChunkHit> searchByKeyword(@Param("keyword") String keyword, @Param("tenantId") Long tenantId,
+            @Param("limit") int limit);
 }

@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiEmbeddingResult;
 import com.servicedesk.common.config.AiProperties;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.PgVectorLiteral;
 import com.servicedesk.domain.kb.RrfRanker;
 import com.servicedesk.entity.enums.AiScene;
@@ -76,9 +77,12 @@ public class KbRetriever {
         AiProperties.Rag rag = aiProperties.rag();
         AiEmbeddingResult embedding = aiGateway.embed(AiCallContext.of(AiScene.EMBEDDING, null), List.of(question));
         String vector = PgVectorLiteral.of(embedding.vectors().get(0));
+        // PG 会话不经过租户注入器，两路召回必须显式带上同一租户，避免名额被其他租户占用
+        Long tenantId = TenantContext.getRequiredId();
 
-        List<KbChunkHit> vectorHits = kbChunkMapper.searchByVector(vector, rag.scoreThreshold(), rag.recallSize());
-        List<KbChunkHit> keywordHits = kbChunkMapper.searchByKeyword(question, rag.recallSize());
+        List<KbChunkHit> vectorHits = kbChunkMapper.searchByVector(vector, tenantId, rag.scoreThreshold(),
+                rag.recallSize());
+        List<KbChunkHit> keywordHits = kbChunkMapper.searchByKeyword(question, tenantId, rag.recallSize());
         List<KbChunkHit> merged = RrfRanker.merge(vectorHits, keywordHits, topK);
         if (merged.isEmpty()) {
             // 两路都没命中时必须在这里返回：空 ID 列表传给 selectBatchIds 会拼出非法的 IN () 语句

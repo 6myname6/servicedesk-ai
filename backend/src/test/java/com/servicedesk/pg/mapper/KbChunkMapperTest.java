@@ -108,7 +108,7 @@ class KbChunkMapperTest {
         far.setEmbedding(orthogonalLiteral());
         kbChunkMapper.insertBatch(List.of(near, far));
 
-        List<KbChunkHit> hits = kbChunkMapper.searchByVector(vectorLiteral(0.1F), 0.65, 20);
+        List<KbChunkHit> hits = kbChunkMapper.searchByVector(vectorLiteral(0.1F), TENANT_ID, 0.65, 20);
 
         assertThat(hits).isNotEmpty();
         assertThat(hits.get(0).getChunkNo()).isEqualTo(1);
@@ -126,7 +126,7 @@ class KbChunkMapperTest {
         KbChunk other = chunk(2, "卡纸处理", "打印机卡纸时先取出纸张");
         kbChunkMapper.insertBatch(List.of(matched, other));
 
-        List<KbChunkHit> hits = kbChunkMapper.searchByKeyword("空压机轴承间隙", 20);
+        List<KbChunkHit> hits = kbChunkMapper.searchByKeyword("空压机轴承间隙", TENANT_ID, 20);
 
         assertThat(hits).isNotEmpty();
         assertThat(hits.get(0).getChunkNo()).isEqualTo(1);

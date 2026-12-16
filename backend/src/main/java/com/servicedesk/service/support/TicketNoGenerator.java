@@ -8,6 +8,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
 
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.common.utils.RedisAtomicCounter;
 import com.servicedesk.mapper.TicketNoMapper;
 
@@ -19,8 +20,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>
  * 属于业务支撑层，只负责「生成一个号」，不落库、不校验唯一性、不参与建单事务。
- * 号段来自 Redis {@code ticket:seq:{yyyyMMdd}} 的自增计数，跨天靠键名切换自然归零，
- * 因此没有任何清零代码。
+ * 号段来自 Redis {@code ticket:no:{tenantId}:{yyyyMMdd}} 的自增计数，跨天靠键名切换自然归零，
+ * 因此没有任何清零代码；号码段按租户独立，一个租户当日耗尽不影响其他租户。
  * </p>
  *
  * <p>
@@ -41,8 +42,8 @@ import lombok.extern.slf4j.Slf4j;
 public class TicketNoGenerator {
     /** 工单号前缀 */
     private static final String PREFIX = "TK";
-    /** Redis 日序列键前缀，完整键形如 {@code ticket:seq:20261115}。 */
-    private static final String SEQ_KEY_PREFIX = "ticket:seq:";
+    /** Redis 日序列键前缀，完整键形如 {@code ticket:no:7:20261115}，按租户隔离号段。 */
+    private static final String SEQ_KEY_PREFIX = "ticket:no:";
     /** 日期段格式 */
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd");
     /** 序列TTL：2天，覆盖跨天与时钟回拨 */
@@ -67,19 +68,22 @@ public class TicketNoGenerator {
      * <p>
      * 幂等性：不幂等，每调用一次消耗一个序号。
      * 事务边界：只写 Redis，不参与数据库事务。
+     * 租户口径：Redis 键带 {@code tenantId}，必须处于租户上下文中调用。
      * </p>
      *
      * @return 形如 {@code TK20261115000001} 的工单号
-     * @throws BusinessException 当日序号超过 999999 时抛出，状态码 503
+     * @throws BusinessException 租户上下文缺失时 500；当日序号超过 999999 时 503
      */
     public String next() {
+        // 租户上下文缺失直接抛 500：退化成共享号段会让两个租户争抢同一个序列
+        Long tenantId = TenantContext.getRequiredId();
         // 日期段只算一次，键名与返回值共用，避免跨0点时两者取到不同日期
         String datePart = LocalDate.now(clock).format(DATE_FORMAT);
         try {
-            return nextFromRedis(datePart);
+            return nextFromRedis(tenantId, datePart);
         } catch (DataAccessException e) {
             // 只接 Redis 访问异常：BusinessException（容量耗尽）等业务异常不在此吞掉
-            log.error("Redis 不可用，工单号降级为库内当日最大号+1, date={}", datePart, e);
+            log.error("Redis 不可用，工单号降级为库内当日最大号+1, tenantId={}, date={}", tenantId, datePart, e);
             return nextFromDb(datePart);
         }
     }
@@ -87,20 +91,21 @@ public class TicketNoGenerator {
     /**
      * 主路径：Redis 原子自增取号。
      *
+     * @param tenantId 当前租户 ID，序列按租户隔离
      * @param datePart 日期段，形如 {@code 20261115}
      * @return 工单号
      * @throws BusinessException 当日序号超过 999999 时抛出 503
      */
-    private String nextFromRedis(String datePart) {
+    private String nextFromRedis(Long tenantId, String datePart) {
         // Lua脚本原子完成INCR+EXPIRE，今日首次调用返回1，跨天自动归零
-        long seq = redisAtomicCounter.incrWithTtl(SEQ_KEY_PREFIX + datePart, SEQ_TTL_SECONDS);
+        long seq = redisAtomicCounter.incrWithTtl(SEQ_KEY_PREFIX + tenantId + ":" + datePart, SEQ_TTL_SECONDS);
 
         if (seq > SEQ_MAX) {
-            log.error("今日工单号已耗尽，date={}，seq={}", datePart, seq);
+            log.error("今日工单号已耗尽，tenantId={}, date={}，seq={}", tenantId, datePart, seq);
             throw new BusinessException(503, "工单号生成容量耗尽,请联系管理员");
         }
         String ticketNo = format(datePart, seq);
-        log.info("生成工单号:{},seq={}", ticketNo, seq);
+        log.info("生成工单号:{},seq={},tenantId={}", ticketNo, seq, tenantId);
         return ticketNo;
     }
 
@@ -118,6 +123,7 @@ public class TicketNoGenerator {
      * @throws BusinessException 当日序号超过 999999 时抛出 503
      */
     private String nextFromDb(String datePart) {
+        // 降级查询由租户注入器自动追加 tenant_id = 当前租户，不会取到其他租户的号
         String maxTicketNo = ticketNoMapper.selectMaxTicketNo(PREFIX + datePart);
         long nextSeq = parseSeq(maxTicketNo, datePart) + 1;
 
