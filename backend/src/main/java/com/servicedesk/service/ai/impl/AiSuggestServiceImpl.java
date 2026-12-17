@@ -106,7 +106,7 @@ public class AiSuggestServiceImpl implements AiSuggestService {
         }
 
         String answer = aiGateway.chat(AiCallContext.of(AiScene.SUGGEST, operator.id()),
-                suggestPromptLoader.system(), suggestPromptLoader.user(ticket, citations)).context();
+                suggestPromptLoader.system(), suggestPromptLoader.user(ticket, citations)).text();
         return AiSuggestVO.builder()
                 .answer(normalizeAnswer(answer, ticketId))
                 .citations(citations)

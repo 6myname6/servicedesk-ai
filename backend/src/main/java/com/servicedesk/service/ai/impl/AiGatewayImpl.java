@@ -256,6 +256,8 @@ public class AiGatewayImpl implements AiGateway {
             case SUGGEST, EMBEDDING -> timeout.suggest();
             // 问答保留独立字段，当前与其余场景同为 60s，后续可单独调整
             case RAG -> timeout.rag();
+            // 问题预处理固定 4s 档，超时由业务层 fail-open 按原文放行
+            case PREPROCESS -> timeout.preprocess();
             // NL2SQL / SUMMARY 本期不接入网关，取最大档，避免误配后立刻超时
             case AGENT, NL2SQL, SUMMARY -> timeout.agentStep();
         };

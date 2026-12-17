@@ -148,7 +148,7 @@ class AiGatewayImplTest {
 
         AiChatResult result = gateway.chat(context, "你是工单分类助手", "空压机运行异响");
 
-        assertThat(result.context()).isEqualTo("建议先断电检查轴承间隙");
+        assertThat(result.text()).isEqualTo("建议先断电检查轴承间隙");
         assertThat(result.model()).isEqualTo("qwen-plus");
         assertThat(result.promptTokens()).isEqualTo(120);
         assertThat(result.completionTokens()).isEqualTo(45);
@@ -280,7 +280,7 @@ class AiGatewayImplTest {
         AiChatResult result = gateway.chatWithImages(context, "你是工单分类助手", "空压机运行异响",
                 List.of("https://evil.example.com/a.png"));
 
-        assertThat(result.context()).isEqualTo("建议手动补充信息");
+        assertThat(result.text()).isEqualTo("建议手动补充信息");
         ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
         verify(chatModel).chat(captor.capture());
         assertThat(captor.getValue().modelName()).isNull();
@@ -302,7 +302,7 @@ class AiGatewayImplTest {
         AiChatResult result = gateway.chatWithImages(context, "你是工单分类助手", "空压机运行异响",
                 List.of(imageUrl));
 
-        assertThat(result.context()).isEqualTo("疑似轴承磨损");
+        assertThat(result.text()).isEqualTo("疑似轴承磨损");
         ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
         verify(chatModel).chat(captor.capture());
         assertThat(captor.getValue().modelName()).isEqualTo("qwen-vl-plus");
@@ -339,8 +339,10 @@ class AiGatewayImplTest {
                 new AiProperties.Embedding(baseUrl, apiKey, "text-embedding-v4", 1024,
                         Duration.ofSeconds(30), 0, 10, false),
                 new AiProperties.Rag(20, 0.65),
+                new AiProperties.Memory(3, 0.6, 500),
+                new AiProperties.Stream(Duration.ofSeconds(70)),
                 new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(60), ragTimeout,
-                        Duration.ofSeconds(60)),
+                        Duration.ofSeconds(60), Duration.ofSeconds(4)),
                 new AiProperties.Classify(0.65));
     }
 

@@ -101,13 +101,13 @@ public class AiClassifyServiceImpl implements AiClassifyService {
         String systemPrompt = promptLoader.loadSection(AiScene.CLASSIFY, PromptLoader.Section.SYSTEM);
         String userPrompt = buildUserPrompt(request, deviceModel);
         AiChatResult result = callModel(context, systemPrompt, userPrompt, imageUrls);
-        String acceptedOutput = result.context();
+        String acceptedOutput = result.text();
         Optional<ParsedClassification> parsed = resultParser.parse(acceptedOutput);
         if (parsed.isEmpty()) {
             // 只重试一次：第二次是明确的「格式错了」提醒，第三次属于模型能力问题，重试只会烧钱
             log.warn("分类结果解析失败，执行一次修复重试，traceId={}", context.traceId());
             AiChatResult retried = aiGateway.chat(context, systemPrompt, repairPrompt(userPrompt));
-            acceptedOutput = retried.context();
+            acceptedOutput = retried.text();
             parsed = resultParser.parse(acceptedOutput);
         }
         if (parsed.isEmpty()) {

@@ -20,7 +20,10 @@ import java.time.Duration;
  *
  * @param chat      文本模型，分类、摘要、推荐、Agent 默认都用它
  * @param vision    视觉模型，{@code imageUrls} 非空时使用，复用 {@code chat} 的连接与 Key
- * @param embedding 向量模型，维度必须与 PostgreSQL 的 {@code vector(1024)} 一致
+ * @param embedding 向量模型，维度必须为 1024，与 Qdrant dense 向量维度绑定
+ * @param rag       知识检索参数
+ * @param memory    长期记忆参数
+ * @param stream    对话模式流式问答参数
  * @param timeout   各业务场景的调用超时，实际拦截在调用层，不依赖模型自带的读超时
  * @param classify  分类场景参数
  */
@@ -30,6 +33,8 @@ public record AiProperties(
     Vision vision,
     Embedding embedding,
     Rag rag,
+    Memory memory,
+    Stream stream,
     Timeout timeout,
     Classify classify) {
 
@@ -98,19 +103,41 @@ public record AiProperties(
   }
 
   /**
+   * 长期记忆配置，对应 {@code application.yml} 的 {@code ai.memory}。
+   *
+   * @param topK           召回条数，默认 3
+   * @param scoreThreshold 记忆向量余弦相似度下限，低于不注入，默认 0.6
+   * @param maxEntries     单用户记忆条数上限，超出按时间淘汰最旧，默认 500
+   */
+  public record Memory(int topK, double scoreThreshold, int maxEntries) {
+  }
+
+  /**
+   * 对话模式流式问答配置，对应 {@code application.yml} 的 {@code ai.stream}。
+   *
+   * @param timeout SSE 超时时间，默认 70s，前端等待上限与之对齐
+   */
+  public record Stream(Duration timeout) {
+  }
+
+  /**
    * 业务场景超时，单位由 yml 的 {@code 60s} 这类写法给出。
    *
    * <p>
-   * 当前四个场景统一为一分钟：多轮问答与带图分类偶发几十秒，分档过细会让正常回答被误判超时。
+   * 常规场景统一为一分钟：多轮问答与带图分类偶发几十秒，分档过细会让正常回答被误判超时；
+   * {@code preprocess} 单独固定为 4 秒：非流式调用需等完整 JSON 返回，2 秒容易频繁超时导致门控与改写失效；
+   * 超时仍由业务层 fail-open 按原文继续，避免预处理阻塞主链路。
    * 字段按场景拆开，后续需要收紧或放宽时只改配置，不动调用层。
    * </p>
    *
-   * @param classify  分类 60s
-   * @param suggest   知识推荐 60s
-   * @param rag       知识库问答 60s
-   * @param agentStep Agent 单步 60s
+   * @param classify   分类 60s
+   * @param suggest    知识推荐 60s
+   * @param rag        知识库问答 60s
+   * @param agentStep  Agent 单步 60s
+   * @param preprocess 问题预处理 4s（fail-open）
    */
-  public record Timeout(Duration classify, Duration suggest, Duration rag, Duration agentStep) {
+  public record Timeout(Duration classify, Duration suggest, Duration rag, Duration agentStep,
+      Duration preprocess) {
   }
 
   /**

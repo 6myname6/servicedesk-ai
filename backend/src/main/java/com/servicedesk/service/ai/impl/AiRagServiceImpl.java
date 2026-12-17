@@ -116,7 +116,7 @@ public class AiRagServiceImpl implements AiRagService {
 
         // ④ 无论是否有引用都调模型，引用为空时由 rag.md 约束模型拒答或引导
         String rawAnswer = aiGateway.chat(AiCallContext.of(AiScene.RAG, operator.id()),
-                ragPromptLoader.system(), ragPromptLoader.user(rounds, citations, question)).context();
+                ragPromptLoader.system(), ragPromptLoader.user(rounds, citations, question)).text();
         String answer = normalizeAnswer(rawAnswer, conversationId, noAnswer);
         if (!noAnswer) {
             // 只有有据可依的轮次进历史：拒答写进历史，下一轮模型会把它当成事实依据
