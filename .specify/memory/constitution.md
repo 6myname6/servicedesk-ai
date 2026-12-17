@@ -57,7 +57,7 @@ Note: 本报告为修订审阅用的临时材料，提交前删除。
 | 403 | 接口级角色不足（`@RequiredRole` 不通过） |
 | 404 | 资源不存在**或数据范围越权**，两者不区分 |
 | 409 | 唯一键冲突、状态机不允许的迁移、版本号冲突 |
-| 503 | 容量或依赖不可用（Redis / PG 写入失败且无法补偿） |
+| 503 | 容量或依赖不可用（Redis / Qdrant 写入失败且无法补偿） |
 
 - 业务异常统一抛 `BusinessException(code, 中文提示)`，由 `GlobalExceptionHandler` 转 `{ code, message, data }`；异常 message 禁止携带堆栈、SQL、类名、内部标识。
 - 权限校验必须在服务端；前端隐藏入口只算体验优化，不算鉴权。
@@ -70,7 +70,7 @@ Note: 本报告为修订审阅用的临时材料，提交前删除。
 
 - 日期用 `LocalDate`、时间用 `LocalDateTime`；取「今天」必须用注入的 `Clock`（`common/config/TimeConfig`），**禁止无参 `LocalDate.now()` / `LocalDateTime.now()`**；时区固定 `Asia/Shanghai`；接口输出 `yyyy-MM-dd'T'HH:mm:ss`。同一响应只取一次基准时间，避免跨零点出现两种口径。
 - 状态迁移、SLA 时间戳维护、事件写入必须在同一事务内。
-- Redis 写入、PostgreSQL 向量表写入**不参与** MySQL 事务：失败时要么显式补偿，要么返回 503 让调用方重试补齐，禁止静默忽略。
+- Redis 写入、Qdrant 向量写入**不参与** MySQL 事务：失败时要么显式补偿，要么返回 503 让调用方重试补齐，禁止静默忽略。
 - Agent 写操作与 SLA 超时升级必须幂等；工单号生成器不幂等（允许跳号），唯一性由唯一索引兜底。
 - 可选字段要能真正清空时用 `LambdaUpdateWrapper.set(...)` 显式赋值，`updateById` 会跳过 null。
 
@@ -89,14 +89,14 @@ Note: 本报告为修订审阅用的临时材料，提交前删除。
 
 ## 交付与技术约束
 
-- 表结构变更只通过迁移文件：MySQL 用 `backend/sql/Vn__xxx.sql`，PostgreSQL 用 `backend/sql/pg/Vn__xxx.sql`；按序命名，**已执行的文件不再修改**，修正靠新增文件。
+- 表结构变更只通过迁移文件：MySQL 用 `backend/sql/Vn__xxx.sql`；Qdrant 的 collection 与 payload 索引由应用启动初始化器幂等创建，不落 SQL 迁移文件；按序命名，**已执行的文件不再修改**，修正靠新增文件。
 - 逻辑外键不建物理 FK，写入前显式校验关联记录存在，不存在返回 400；唯一约束先查后写返回 409，并发由唯一索引兜底。
 - 枚举一律存字符串，不存魔法数字；新增枚举同步开发文档 12.1 + ER 图第 6 节 + 接口文档附录。
 - 分页上限 100，超过按 100 处理或返回 400，不允许无上限查询。
 - 依赖注入统一 `@RequiredArgsConstructor` + `private final`；不手写显式构造器，不用 `@Builder`（VO/DTO 除外）；构造器签名变更同步修改调用方，不保留重载兼容。
 - 接口基址由 `server.servlet.context-path=/api` 提供，控制器内不得再写 `/api`；禁止直接返回实体、禁止 `System.out`。
 - 技术栈与版本以 `backend/pom.xml` 为准；升级依赖前必须确认版本变更影响，禁止未评估就升级。
-- 集成测试跑**真实** MySQL 8 / Redis 7 / PostgreSQL 16，不是内存库；框架固定 JUnit 5 + AssertJ，中文 `@DisplayName`。
+- 集成测试跑**真实** MySQL 8 / Redis 7 / Qdrant，不是内存库；框架固定 JUnit 5 + AssertJ，中文 `@DisplayName`。
 
 ## 开发工作流与质量门禁
 

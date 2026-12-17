@@ -64,15 +64,15 @@ flowchart LR
 
 **做（MVP）**：账号与角色、SaaS 多租户（共享库 + `tenant_id` 行级隔离）、工单全生命周期、SLA 计时与升级、知识库与 RAG、AI 建单分类、Agent 工具调用、运营看板、基础系统管理。
 
-**不做（本期）**：动态 RBAC、复杂工作流引擎、多智能体、图数据库、支付、独立向量数据库集群（Milvus / Pinecone 等，本期用 PostgreSQL + pgvector）、站内通知（P2）、流式输出（P2）。
+**不做（本期）**：动态 RBAC、复杂工作流引擎、多智能体、图数据库、支付、站内通知（P2）。向量存储使用 Qdrant（知识分块与长期记忆两个 collection），不再使用 PostgreSQL / pgvector；对话模式流式输出已纳入本期。
 
 ## 文档索引
 
 | 文档 | 内容 |
 | --- | --- |
 | [开发文档](backend/src/main/resources/docs/开发文档.md) | 角色权限、34 条功能需求、页面交互、状态机与 SLA、业务规则、非功能需求、验收标准 |
-| [ER 图](backend/src/main/resources/docs/数据库设计.md) | 18 张表的 Mermaid ER 图、字段字典、索引、枚举 |
-| [接口文档](backend/src/main/resources/docs/接口文档.md) | 通用约定、10 个模块 55 个接口、请求/响应样例、附录数据结构 |
+| [ER 图](backend/src/main/resources/docs/数据库设计.md) | 19 张 MySQL 表与 2 个 Qdrant collection 的 ER 图、字段字典、索引、枚举 |
+| [接口文档](backend/src/main/resources/docs/接口文档.md) | 通用约定、10 个模块 59 个接口、请求/响应样例、附录数据结构 |
 | [前端说明](frontend/README.md) | 页面与后端进度的对照、原型数据说明 |
 
 ## 技术栈
@@ -80,10 +80,10 @@ flowchart LR
 | 层 | 选型 |
 | --- | --- |
 | 后端 | Spring Boot 3.5.16 + MyBatis-Plus + MySQL 8 + Redis 7 + LangChain4j |
-| 数据 | MySQL 8（业务 13 张表）+ PostgreSQL 16（`kb_chunk` 向量表） |
+| 数据 | MySQL 8（业务 19 张表）+ Qdrant（`kb_chunk` 知识分块、`ai_memory` 长期记忆两个 collection） |
 | 前端 | Vue 3 + Vite + Pinia + Element Plus |
 | 鉴权 | JWT + 拦截器 + ThreadLocal 用户上下文 |
-| 向量 | PostgreSQL 16 + pgvector（`vector(1024)`，HNSW 召回） |
+| 向量 | Qdrant（dense 1024 维余弦 + BM25 稀疏向量，HNSW；长期记忆 dense 召回） |
 | 对象存储 | 腾讯云 COS（附件 / 知识库文档；`FileStorageService` 接口可替换 MinIO/S3） |
 | 部署 | nginx 静态托管 + 本地脚本（`deploy/`） |
 
@@ -108,7 +108,7 @@ powershell -ExecutionPolicy Bypass -File deploy\start-nginx.ps1
 - 产品名：智维工单（ServiceDesk AI）
 - 仓库 / 目录：`servicedesk-ai`
 - Java 包名：`com.servicedesk`
-- 数据库：MySQL `servicedesk_ai`、PostgreSQL `servicedesk_kb`（向量）
+- 数据库：MySQL `servicedesk_ai`、Qdrant（向量，collection `kb_chunk` / `ai_memory`）
 - API 基址：`/api`
 
 ## 文档维护规则
