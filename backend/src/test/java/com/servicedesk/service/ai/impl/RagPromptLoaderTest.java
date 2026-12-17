@@ -100,7 +100,7 @@ class RagPromptLoaderTest {
         return CitationVO.builder()
                 .articleId(1L)
                 .title(title)
-                .chunkId(11L)
+                .chunkId("chunk-11")
                 .heading(heading)
                 .snippet("片段内容")
                 .score(0.9)

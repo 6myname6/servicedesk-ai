@@ -27,10 +27,10 @@ import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
-import com.servicedesk.pg.mapper.KbChunkMapper;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.KbIndexService;
 import com.servicedesk.service.support.KbDocumentTextExtractor;
+import com.servicedesk.service.support.QdrantKbStore;
 import com.servicedesk.storage.FileStorageService;
 import com.servicedesk.support.TenantTestSupport;
 
@@ -39,8 +39,8 @@ import com.servicedesk.support.TenantTestSupport;
  *
  * <p>
  * 属于业务层测试：启动完整上下文并走真实 MySQL，数据由用例自建并依赖 {@code @Transactional}
- * 回滚；对象存储、文档抽取器、AI 网关与 PG 分块 Mapper 用 {@link MockitoBean} 替身，
- * 避免用例依赖真实 COS、真实模型和真实向量库。PG 通路由 {@code KbChunkMapperTest} 单独守。
+ * 回滚；对象存储、文档抽取器、AI 网关与 Qdrant 知识分块存储用 {@link MockitoBean} 替身，
+ * 避免用例依赖真实 COS、真实模型和真实向量库。Qdrant 通路由 {@code QdrantKbStoreTest} 单独守。
  * </p>
  *
  * <p>
@@ -79,9 +79,9 @@ class KbIndexServiceImplTest extends TenantTestSupport {
     @MockitoBean
     private AiGateway aiGateway;
 
-    /** PG 分块 Mapper 替身，避免业务单测依赖真实 PostgreSQL。 */
+    /** Qdrant 知识分块存储替身，避免业务单测依赖真实 Qdrant。 */
     @MockitoBean
-    private KbChunkMapper kbChunkMapper;
+    private QdrantKbStore qdrantKbStore;
 
     /**
      * 每个用例前清空文章表，避免开发库种子数据影响断言。
@@ -109,8 +109,8 @@ class KbIndexServiceImplTest extends TenantTestSupport {
         assertThat(saved.getContent()).isEqualTo("空压机维护步骤");
         assertThat(saved.getChunkCount()).isEqualTo(1);
         assertThat(saved.getErrorMessage()).isNull();
-        verify(kbChunkMapper).deleteByArticleId(article.getId());
-        verify(kbChunkMapper).insertBatch(anyList());
+        verify(qdrantKbStore).deleteByArticle(testTenant().getId(), article.getId());
+        verify(qdrantKbStore).upsertBatch(anyList());
     }
 
     /**
@@ -223,7 +223,7 @@ class KbIndexServiceImplTest extends TenantTestSupport {
         KbArticle saved = kbArticleMapper.selectById(article.getId());
         assertThat(saved.getStatus()).isEqualTo("FAILED");
         assertThat(saved.getErrorMessage()).isEqualTo("AI 服务暂时不可用，请稍后重试");
-        verify(kbChunkMapper, never()).insertBatch(anyList());
+        verify(qdrantKbStore, never()).upsertBatch(anyList());
     }
 
     /**
@@ -240,8 +240,8 @@ class KbIndexServiceImplTest extends TenantTestSupport {
         KbArticle saved = kbArticleMapper.selectById(article.getId());
         assertThat(saved.getStatus()).isEqualTo("READY");
         assertThat(saved.getChunkCount()).isEqualTo(1);
-        verify(kbChunkMapper).deleteByArticleId(article.getId());
-        verify(kbChunkMapper).insertBatch(anyList());
+        verify(qdrantKbStore).deleteByArticle(testTenant().getId(), article.getId());
+        verify(qdrantKbStore).upsertBatch(anyList());
     }
 
     /**
@@ -258,7 +258,7 @@ class KbIndexServiceImplTest extends TenantTestSupport {
         assertThat(saved.getStatus()).isEqualTo("FAILED");
         assertThat(saved.getErrorMessage()).contains("正文为空");
         verifyNoInteractions(aiGateway);
-        verify(kbChunkMapper, never()).insertBatch(anyList());
+        verify(qdrantKbStore, never()).upsertBatch(anyList());
     }
 
     /**
@@ -273,7 +273,7 @@ class KbIndexServiceImplTest extends TenantTestSupport {
 
         assertThat(kbArticleMapper.selectById(article.getId()).getStatus()).isEqualTo("PENDING");
         verifyNoInteractions(aiGateway);
-        verifyNoInteractions(kbChunkMapper);
+        verifyNoInteractions(qdrantKbStore);
     }
 
     /**

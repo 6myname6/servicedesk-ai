@@ -22,9 +22,10 @@ import com.servicedesk.entity.Ticket;
 import com.servicedesk.entity.TicketAttachment;
 import com.servicedesk.entity.TicketEvent;
 import com.servicedesk.entity.kb.KbArticle;
-import com.servicedesk.entity.kb.KbChunk;
 import com.servicedesk.entity.kb.KbChunkHit;
-import com.servicedesk.pg.mapper.KbChunkMapper;
+import com.servicedesk.service.support.Bm25SparseEncoder;
+import com.servicedesk.service.support.QdrantKbStore;
+import com.servicedesk.service.support.QdrantKbStore.ChunkWrite;
 import com.servicedesk.support.TenantTestSupport;
 
 /**
@@ -33,7 +34,7 @@ import com.servicedesk.support.TenantTestSupport;
  * <p>
  * 属于持久化层测试。租户条件由 {@code TenantLineInnerInterceptor} 注入，
  * 本类不写任何 {@code tenant_id} 条件，只验证「注入是否真的生效」；
- * PostgreSQL 的 {@code kb_chunk} 不在注入范围内，由检索 SQL 的显式租户参数守住。
+ * Qdrant 的 {@code kb_chunk} 不在注入范围内，由 {@code QdrantKbStore} 的显式租户过滤守住。
  * </p>
  *
  * <p>
@@ -45,10 +46,10 @@ import com.servicedesk.support.TenantTestSupport;
 @Transactional
 class TenantIsolationTest extends TenantTestSupport {
 
-    /** PG 分块用例的文章 ID，MySQL 侧允许不存在，属于跨库逻辑外键。 */
+    /** Qdrant 分块用例的文章 ID，MySQL 侧允许不存在，属于跨库逻辑外键。 */
     private static final long OTHER_CHUNK_ARTICLE_ID = 990101L;
 
-    /** 与 {@code kb_chunk.embedding vector(1024)} 一致。 */
+    /** 与 Qdrant dense 向量维度一致。 */
     private static final int DIMENSIONS = 1024;
 
     /** 工单 Mapper。 */
@@ -87,9 +88,16 @@ class TenantIsolationTest extends TenantTestSupport {
     @Autowired
     private DeviceMapper deviceMapper;
 
-    /** PG 分块 Mapper。 */
+    /** Qdrant 知识分块存储。 */
     @Autowired
-    private KbChunkMapper kbChunkMapper;
+    private QdrantKbStore qdrantKbStore;
+
+    /** BM25 稀疏向量编码器。 */
+    @Autowired
+    private Bm25SparseEncoder bm25SparseEncoder;
+
+    /** 对方租户 ID，用于清理 Qdrant 分块。 */
+    private Long otherTenantId;
 
     /** 对方租户的工单 ID。 */
     private Long otherTicketId;
@@ -101,11 +109,13 @@ class TenantIsolationTest extends TenantTestSupport {
     private Long otherArticleId;
 
     /**
-     * 清理 PG 分块：PG 与 MySQL 不在同一事务，必须手工删除。
+     * 清理 Qdrant 分块：Qdrant 与 MySQL 不在同一事务，必须手工删除。
      */
     @AfterEach
-    void clearPgChunks() {
-        kbChunkMapper.deleteByArticleId(OTHER_CHUNK_ARTICLE_ID);
+    void clearQdrantChunks() {
+        if (otherTenantId != null) {
+            qdrantKbStore.deleteByArticle(otherTenantId, OTHER_CHUNK_ARTICLE_ID);
+        }
     }
 
     /**
@@ -133,10 +143,9 @@ class TenantIsolationTest extends TenantTestSupport {
         assertThat(conversationReadMapper.selectList(Wrappers.<ConversationRead>lambdaQuery()
                 .eq(ConversationRead::getConversationId, otherConversationId))).isEmpty();
 
-        List<KbChunkHit> vectorHits = kbChunkMapper.searchByVector(vectorLiteral(),
-                testTenant().getId(), 0.65, 20);
-        List<KbChunkHit> keywordHits = kbChunkMapper.searchByKeyword("租户B专属关键词",
-                testTenant().getId(), 20);
+        List<KbChunkHit> vectorHits = qdrantKbStore.searchDense(testTenant().getId(), denseVector(), 0.65, 20);
+        List<KbChunkHit> keywordHits = qdrantKbStore.searchSparse(testTenant().getId(),
+                bm25SparseEncoder.encode("租户B专属关键词"), 20);
         assertThat(vectorHits).noneMatch(hit -> hit.getArticleId().equals(OTHER_CHUNK_ARTICLE_ID));
         assertThat(keywordHits).noneMatch(hit -> hit.getArticleId().equals(OTHER_CHUNK_ARTICLE_ID));
     }
@@ -199,30 +208,20 @@ class TenantIsolationTest extends TenantTestSupport {
 
         conversationReadMapper.upsertLastReadMessageId(conversation.getId(), 900002L, message.getId());
 
-        KbChunk chunk = new KbChunk();
-        chunk.setTenantId(other.getId());
-        chunk.setArticleId(OTHER_CHUNK_ARTICLE_ID);
-        chunk.setChunkNo(1);
-        chunk.setHeading("租户B分块");
-        chunk.setContent("租户B专属关键词");
-        chunk.setTokenCount(10);
-        chunk.setEmbedding(vectorLiteral());
-        kbChunkMapper.insertBatch(List.of(chunk));
+        otherTenantId = other.getId();
+        String content = "租户B专属关键词";
+        qdrantKbStore.upsertBatch(List.of(new ChunkWrite(other.getId(), OTHER_CHUNK_ARTICLE_ID, 1, "租户B分块",
+                content, 10, denseVector(), bm25SparseEncoder.encode(content), 1, 1_700_000_000L)));
     }
 
     /**
-     * 生成 1024 维向量字面量，维度与 {@code kb_chunk.embedding} 一致。
+     * 生成 1024 维 dense 向量，维度与 Qdrant collection 一致。
      *
      * @return 每个分量均为 0.1 的向量
      */
-    private String vectorLiteral() {
-        StringBuilder builder = new StringBuilder("[");
-        for (int i = 0; i < DIMENSIONS; i++) {
-            if (i > 0) {
-                builder.append(',');
-            }
-            builder.append("0.1");
-        }
-        return builder.append(']').toString();
+    private float[] denseVector() {
+        float[] vector = new float[DIMENSIONS];
+        java.util.Arrays.fill(vector, 0.1F);
+        return vector;
     }
 }

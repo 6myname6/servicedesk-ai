@@ -10,17 +10,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
-import com.servicedesk.entity.kb.KbChunk;
 import com.servicedesk.entity.kb.KbChunkHit;
-import com.servicedesk.pg.mapper.KbChunkMapper;
+import com.servicedesk.service.support.Bm25SparseEncoder;
+import com.servicedesk.service.support.QdrantKbStore;
+import com.servicedesk.service.support.QdrantKbStore.ChunkWrite;
 
 /**
- * 知识分块跨租户检索：真实 PostgreSQL 下，向量与关键词两路召回都不得命中其他租户。
+ * 知识分块跨租户检索：真实 Qdrant 下，向量与关键词两路召回都不得命中其他租户。
  *
  * <p>
- * 属于集成测试。PG 会话不经过 {@code TenantLineInnerInterceptor}，
- * 租户条件只能由检索 SQL 显式带上；本类故意让两个租户写入完全相同的向量与正文，
- * 一旦漏写 {@code tenant_id = ?}，两路召回都会同时命中对方分块，用例立即失败。
+ * 属于集成测试。Qdrant 不经过 {@code TenantLineInnerInterceptor}，租户条件只能由
+ * {@code QdrantKbStore} 显式拼接；本类故意让两个租户写入完全相同的向量与正文，
+ * 一旦漏写 {@code tenant_id} 过滤，两路召回都会同时命中对方分块，用例立即失败。
  * </p>
  */
 @SpringBootTest
@@ -38,20 +39,27 @@ class KbCrossTenantRetrievalTest {
     /** 租户 B 的 ID。 */
     private static final long OTHER_TENANT_ID = 990202L;
 
-    /** 与 {@code kb_chunk.embedding vector(1024)} 一致，维度错会被 PG 直接拒绝。 */
+    /** 与 Qdrant dense 向量一致，维度错会被 Qdrant 直接拒绝。 */
     private static final int DIMENSIONS = 1024;
 
-    /** PG 分块 Mapper。 */
+    /** 固定创建时间，避免用例依赖系统时钟。 */
+    private static final long CREATED_AT = 1_700_000_000L;
+
+    /** Qdrant 知识分块存储。 */
     @Autowired
-    private KbChunkMapper kbChunkMapper;
+    private QdrantKbStore qdrantKbStore;
+
+    /** BM25 稀疏向量编码器。 */
+    @Autowired
+    private Bm25SparseEncoder bm25SparseEncoder;
 
     /**
-     * 清理两个文章的分块，PG 不参与用例事务回滚。
+     * 清理两个文章的分块，Qdrant 不参与用例事务回滚。
      */
     @AfterEach
     void cleanUp() {
-        kbChunkMapper.deleteByArticleId(ARTICLE_ID);
-        kbChunkMapper.deleteByArticleId(OTHER_ARTICLE_ID);
+        qdrantKbStore.deleteByArticle(TENANT_ID, ARTICLE_ID);
+        qdrantKbStore.deleteByArticle(OTHER_TENANT_ID, OTHER_ARTICLE_ID);
     }
 
     /**
@@ -60,14 +68,10 @@ class KbCrossTenantRetrievalTest {
     @Test
     @DisplayName("向量召回：不返回其他租户的分块")
     void shouldNotRecallOtherTenantChunksByVector() {
-        KbChunk own = chunk(TENANT_ID, ARTICLE_ID);
-        own.setEmbedding(vectorLiteral());
-        KbChunk other = chunk(OTHER_TENANT_ID, OTHER_ARTICLE_ID);
-        other.setEmbedding(vectorLiteral());
-        kbChunkMapper.insertBatch(List.of(own, other));
+        qdrantKbStore.upsertBatch(List.of(chunk(TENANT_ID, ARTICLE_ID), chunk(OTHER_TENANT_ID, OTHER_ARTICLE_ID)));
 
-        List<KbChunkHit> ownHits = kbChunkMapper.searchByVector(vectorLiteral(), TENANT_ID, 0.65, 20);
-        List<KbChunkHit> otherHits = kbChunkMapper.searchByVector(vectorLiteral(), OTHER_TENANT_ID, 0.65, 20);
+        List<KbChunkHit> ownHits = qdrantKbStore.searchDense(TENANT_ID, denseVector(), 0.65, 20);
+        List<KbChunkHit> otherHits = qdrantKbStore.searchDense(OTHER_TENANT_ID, denseVector(), 0.65, 20);
 
         assertThat(ownHits).extracting(KbChunkHit::getArticleId).containsOnly(ARTICLE_ID);
         assertThat(otherHits).extracting(KbChunkHit::getArticleId).containsOnly(OTHER_ARTICLE_ID);
@@ -79,10 +83,11 @@ class KbCrossTenantRetrievalTest {
     @Test
     @DisplayName("关键词召回：不返回其他租户的分块")
     void shouldNotRecallOtherTenantChunksByKeyword() {
-        kbChunkMapper.insertBatch(List.of(chunk(TENANT_ID, ARTICLE_ID), chunk(OTHER_TENANT_ID, OTHER_ARTICLE_ID)));
+        qdrantKbStore.upsertBatch(List.of(chunk(TENANT_ID, ARTICLE_ID), chunk(OTHER_TENANT_ID, OTHER_ARTICLE_ID)));
+        Bm25SparseEncoder.SparseVector query = bm25SparseEncoder.encode("空压机轴承间隙");
 
-        List<KbChunkHit> ownHits = kbChunkMapper.searchByKeyword("空压机轴承间隙", TENANT_ID, 20);
-        List<KbChunkHit> otherHits = kbChunkMapper.searchByKeyword("空压机轴承间隙", OTHER_TENANT_ID, 20);
+        List<KbChunkHit> ownHits = qdrantKbStore.searchSparse(TENANT_ID, query, 20);
+        List<KbChunkHit> otherHits = qdrantKbStore.searchSparse(OTHER_TENANT_ID, query, 20);
 
         assertThat(ownHits).extracting(KbChunkHit::getArticleId).containsOnly(ARTICLE_ID);
         assertThat(otherHits).extracting(KbChunkHit::getArticleId).containsOnly(OTHER_ARTICLE_ID);
@@ -95,31 +100,20 @@ class KbCrossTenantRetrievalTest {
      * @param articleId 所属文章 ID
      * @return 待写入的分块
      */
-    private KbChunk chunk(long tenantId, long articleId) {
-        KbChunk chunk = new KbChunk();
-        chunk.setTenantId(tenantId);
-        chunk.setArticleId(articleId);
-        chunk.setChunkNo(1);
-        chunk.setHeading("轴承检查");
-        chunk.setContent("空压机轴承间隙超标时应更换轴承");
-        chunk.setTokenCount(12);
-        chunk.setEmbedding(vectorLiteral());
-        return chunk;
+    private ChunkWrite chunk(long tenantId, long articleId) {
+        String content = "空压机轴承间隙超标时应更换轴承";
+        return new ChunkWrite(tenantId, articleId, 1, "轴承检查", content, 12, denseVector(),
+                bm25SparseEncoder.encode(content), 1, CREATED_AT);
     }
 
     /**
-     * 生成 1024 维向量字面量，每个分量均为 0.1。
+     * 生成 1024 维 dense 向量，每个分量均为 0.1。
      *
-     * @return pgvector 文本字面量
+     * @return 定长向量
      */
-    private String vectorLiteral() {
-        StringBuilder builder = new StringBuilder("[");
-        for (int i = 0; i < DIMENSIONS; i++) {
-            if (i > 0) {
-                builder.append(',');
-            }
-            builder.append("0.1");
-        }
-        return builder.append(']').toString();
+    private float[] denseVector() {
+        float[] vector = new float[DIMENSIONS];
+        java.util.Arrays.fill(vector, 0.1F);
+        return vector;
     }
 }

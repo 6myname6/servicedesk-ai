@@ -39,7 +39,7 @@ import com.servicedesk.vo.CitationVO;
  *
  * <p>
  * 属于业务单测：权限、检索、模型与提示词全部用替身，只验证编排顺序与降级口径。
- * 提示词内容由 {@code SuggestPromptLoaderTest} 覆盖，检索 SQL 由 {@code KbChunkMapperTest} 覆盖。
+ * 提示词内容由 {@code SuggestPromptLoaderTest} 覆盖，检索存储由 {@code QdrantKbStoreTest} 覆盖。
  * </p>
  */
 class AiSuggestServiceImplTest {
@@ -217,7 +217,7 @@ class AiSuggestServiceImplTest {
         return CitationVO.builder()
                 .articleId(articleId)
                 .title(title)
-                .chunkId(articleId * 100)
+                .chunkId("chunk-" + (articleId * 100))
                 .heading(heading)
                 .snippet("片段内容")
                 .score(0.87)

@@ -12,14 +12,12 @@ import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiEmbeddingResult;
 import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.tenant.TenantContext;
-import com.servicedesk.common.utils.PgVectorLiteral;
 import com.servicedesk.domain.kb.RrfRanker;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.entity.kb.KbChunkHit;
 import com.servicedesk.mapper.KbArticleMapper;
-import com.servicedesk.pg.mapper.KbChunkMapper;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.vo.CitationVO;
 
@@ -56,8 +54,11 @@ public class KbRetriever {
     /** AI 配置，取检索阈值与召回条数 */
     private final AiProperties aiProperties;
 
-    /** PG 分块 Mapper */
-    private final KbChunkMapper kbChunkMapper;
+    /** 知识分块向量存储，封装 Qdrant 双路召回 */
+    private final QdrantKbStore qdrantKbStore;
+
+    /** BM25 稀疏向量编码器，写入与查询共用同一分词口径 */
+    private final Bm25SparseEncoder bm25SparseEncoder;
 
     /** 文章 Mapper，跨库补标题与状态 */
     private final KbArticleMapper kbArticleMapper;
@@ -76,13 +77,14 @@ public class KbRetriever {
         }
         AiProperties.Rag rag = aiProperties.rag();
         AiEmbeddingResult embedding = aiGateway.embed(AiCallContext.of(AiScene.EMBEDDING, null), List.of(question));
-        String vector = PgVectorLiteral.of(embedding.vectors().get(0));
-        // PG 会话不经过租户注入器，两路召回必须显式带上同一租户，避免名额被其他租户占用
+        float[] queryVector = embedding.vectors().get(0);
+        // Qdrant 不经过 MyBatis 租户注入器，两路召回必须显式带上同一租户，避免名额被其他租户占用
         Long tenantId = TenantContext.getRequiredId();
 
-        List<KbChunkHit> vectorHits = kbChunkMapper.searchByVector(vector, tenantId, rag.scoreThreshold(),
+        List<KbChunkHit> vectorHits = qdrantKbStore.searchDense(tenantId, queryVector, rag.scoreThreshold(),
                 rag.recallSize());
-        List<KbChunkHit> keywordHits = kbChunkMapper.searchByKeyword(question, tenantId, rag.recallSize());
+        List<KbChunkHit> keywordHits = qdrantKbStore.searchSparse(tenantId, bm25SparseEncoder.encode(question),
+                rag.recallSize());
         List<KbChunkHit> merged = RrfRanker.merge(vectorHits, keywordHits, topK);
         if (merged.isEmpty()) {
             // 两路都没命中时必须在这里返回：空 ID 列表传给 selectBatchIds 会拼出非法的 IN () 语句

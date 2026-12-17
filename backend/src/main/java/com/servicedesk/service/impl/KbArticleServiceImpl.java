@@ -16,9 +16,9 @@ import com.servicedesk.entity.enums.FileBizType;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
 import com.servicedesk.mapper.KbArticleMapper;
-import com.servicedesk.pg.mapper.KbChunkMapper;
 import com.servicedesk.service.KbArticleService;
 import com.servicedesk.service.ai.KbIndexService;
+import com.servicedesk.service.support.QdrantKbStore;
 import com.servicedesk.storage.FileStorageService;
 import com.servicedesk.storage.StoredFile;
 import com.servicedesk.vo.KbArticleIndexVO;
@@ -39,7 +39,7 @@ import java.util.concurrent.ThreadPoolExecutor;
  * 知识文章管理服务实现（K-01）。
  *
  * <p>
- * 属于业务实现层，只操作 MySQL 的 {@code kb_article}；PostgreSQL 的分块表
+ * 属于业务实现层，只操作 MySQL 的 {@code kb_article}；Qdrant 的知识分块
  * 由 K-02 的索引流程负责。四条约定：
  * </p>
  *
@@ -64,8 +64,8 @@ public class KbArticleServiceImpl implements KbArticleService {
     private final ThreadPoolExecutor kbIndexExecutor;
     private final KbIndexService kbIndexService;
 
-    /** PG 分块 Mapper：删除文章时同步清理向量，避免残留块被检索命中。 */
-    private final KbChunkMapper kbChunkMapper;
+    /** 知识分块向量存储：删除文章时同步清理 Qdrant 分块，避免残留块被检索命中。 */
+    private final QdrantKbStore qdrantKbStore;
 
     /**
      * 分页查询文章列表。
@@ -201,7 +201,7 @@ public class KbArticleServiceImpl implements KbArticleService {
      * 删除文章。
      *
      * <p>
-     * 三步顺序固定：先清 PostgreSQL 分块（跨库无事务，失败直接上抛让用户重试，
+     * 三步顺序固定：先清 Qdrant 分块（跨库无事务，失败直接上抛让用户重试，
      * 否则残留块会被检索命中），再尽力删除 COS 原文件（失败只记日志，开发文档 7.17
      * 要求不阻断文章删除），最后删 MySQL 行。
      * </p>
@@ -213,7 +213,7 @@ public class KbArticleServiceImpl implements KbArticleService {
     @Transactional
     public void delete(Long id) {
         KbArticle article = requireArticle(id);
-        kbChunkMapper.deleteByArticleId(id);
+        qdrantKbStore.deleteByArticle(article.getTenantId(), id);
         if (article.getFileUrl() != null && !article.getFileUrl().isBlank()) {
             try {
                 fileStorageService.deleteByUrl(article.getFileUrl());

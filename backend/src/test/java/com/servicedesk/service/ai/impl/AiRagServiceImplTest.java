@@ -251,7 +251,7 @@ class AiRagServiceImplTest {
         return CitationVO.builder()
                 .articleId(articleId)
                 .title(title)
-                .chunkId(articleId * 100)
+                .chunkId("chunk-" + (articleId * 100))
                 .heading(heading)
                 .snippet("片段内容")
                 .score(0.87)

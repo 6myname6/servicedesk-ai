@@ -1,5 +1,6 @@
 package com.servicedesk.service.ai.impl;
 
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -14,14 +15,15 @@ import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.entity.enums.KbArticleStatus;
 import com.servicedesk.entity.kb.KbArticle;
-import com.servicedesk.entity.kb.KbChunk;
 import com.servicedesk.mapper.KbArticleMapper;
-import com.servicedesk.pg.mapper.KbChunkMapper;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.KbIndexService;
+import com.servicedesk.service.support.Bm25SparseEncoder;
 import com.servicedesk.service.support.KbChunker;
 import com.servicedesk.service.support.KbChunker.Draft;
 import com.servicedesk.service.support.KbDocumentTextExtractor;
+import com.servicedesk.service.support.QdrantKbStore;
+import com.servicedesk.service.support.QdrantKbStore.ChunkWrite;
 import com.servicedesk.storage.FileStorageService;
 
 import lombok.RequiredArgsConstructor;
@@ -47,9 +49,23 @@ public class KbIndexServiceImpl implements KbIndexService {
 
     /** error_message 列宽 1024，截断留余量，避免多字节字符写入报错。 */
     private static final int ERROR_MESSAGE_MAX_LENGTH = 512;
+
+    /** AI 配置，取 embedding 批大小。 */
     private final AiProperties aiProperties;
+
+    /** AI 网关，只用于分块向量化。 */
     private final AiGateway aiGateway;
-    private final KbChunkMapper kbChunkMapper;
+
+    /** 知识分块向量存储，封装 Qdrant 写入与删除。 */
+    private final QdrantKbStore qdrantKbStore;
+
+    /** BM25 稀疏向量编码器，写入与查询共用同一分词口径。 */
+    private final Bm25SparseEncoder bm25SparseEncoder;
+
+    /** 系统时钟，取分块创建时间（Unix 秒），禁止无参 now。 */
+    private final Clock clock;
+
+    /** 分块器，按标题层级与长度切分正文。 */
     private final KbChunker kbChunker;
 
     /** 文章 Mapper，只操作 MySQL 的 kb_article。 */
@@ -138,10 +154,10 @@ public class KbIndexServiceImpl implements KbIndexService {
         if (drafts.isEmpty()) {
             throw new BusinessException(400, "正文没有可索引内容，请补充内容后重建索引");
         }
-        List<KbChunk> chunks = toChunks(article, drafts);
-        kbChunkMapper.deleteByArticleId(articleId);
-        for (List<KbChunk> batch : partition(chunks, aiProperties.embedding().batchSize())) {
-            kbChunkMapper.insertBatch(batch);
+        List<ChunkWrite> chunks = toChunks(article, drafts);
+        qdrantKbStore.deleteByArticle(article.getTenantId(), articleId);
+        for (List<ChunkWrite> batch : partition(chunks, aiProperties.embedding().batchSize())) {
+            qdrantKbStore.upsertBatch(batch);
         }
         int affected = kbArticleMapper.update(null, new LambdaUpdateWrapper<KbArticle>()
                 .eq(KbArticle::getId, articleId)
@@ -150,7 +166,7 @@ public class KbIndexServiceImpl implements KbIndexService {
                 .set(KbArticle::getChunkCount, chunks.size())
                 .set(KbArticle::getErrorMessage, null));
         if (affected == 0) {
-            kbChunkMapper.deleteByArticleId(articleId);
+            qdrantKbStore.deleteByArticle(article.getTenantId(), articleId);
             log.warn("索引结果被丢弃：状态已变化，articleId={}", articleId);
             return;
         }
@@ -163,20 +179,21 @@ public class KbIndexServiceImpl implements KbIndexService {
      *
      * <p>
      * 所有批次复用同一个 {@link AiCallContext}：一次重建在 {@code llm_call} 里是同一 traceId，
-     * 排障时能把多批调用串起来。租户归属从文章复制：分块表在 PG，不经过
+     * 排障时能把多批调用串起来。租户归属从文章复制：Qdrant 不经过
      * {@code TenantLineHandler}，必须显式写入，否则租户隔离与检索过滤都无从谈起。
      * </p>
      *
      * @param article 已确认处于 INDEXING 的文章，带租户与 ID
      * @param drafts  分块草稿
-     * @return 带向量的分块
+     * @return 带 dense 与 BM25 向量的待写入分块
      */
-    private List<KbChunk> toChunks(KbArticle article, List<Draft> drafts) {
+    private List<ChunkWrite> toChunks(KbArticle article, List<Draft> drafts) {
         Long articleId = article.getId();
         Long tenantId = article.getTenantId();
+        long createdAt = clock.instant().getEpochSecond();
         AiCallContext context = AiCallContext.of(AiScene.EMBEDDING, null);
         int batchSize = aiProperties.embedding().batchSize();
-        List<KbChunk> chunks = new ArrayList<>(drafts.size());
+        List<ChunkWrite> chunks = new ArrayList<>(drafts.size());
         for (List<Draft> batch : partition(drafts, batchSize)) {
             AiEmbeddingResult result = aiGateway.embed(context, batch.stream().map(Draft::content).toList());
             if (result.vectors().size() != batch.size()) {
@@ -184,16 +201,9 @@ public class KbIndexServiceImpl implements KbIndexService {
             }
             for (int i = 0; i < batch.size(); i++) {
                 KbChunker.Draft draft = batch.get(i);
-                KbChunk chunk = new KbChunk();
-                chunk.setTenantId(tenantId);
-                chunk.setArticleId(articleId);
-                chunk.setChunkNo(draft.chunkNo());
-                chunk.setHeading(draft.heading());
-                chunk.setContent(draft.content());
-                chunk.setTokenCount(draft.tokenCount());
-                chunk.setEmbedding(toVectorLiteral(result.vectors().get(i)));
-                chunk.setIsActive(1);
-                chunks.add(chunk);
+                chunks.add(new ChunkWrite(tenantId, articleId, draft.chunkNo(), draft.heading(), draft.content(),
+                        draft.tokenCount(), result.vectors().get(i), bm25SparseEncoder.encode(draft.content()), 1,
+                        createdAt));
             }
         }
         return chunks;
@@ -213,28 +223,6 @@ public class KbIndexServiceImpl implements KbIndexService {
             batches.add(source.subList(i, Math.min(i + size, source.size())));
         }
         return batches;
-    }
-
-    /**
-     * 把 float 向量转成 pgvector 文本字面量。
-     *
-     * <p>
-     * 不做定点格式化：pgvector 的 {@code vector_in} 用 {@code strtod} 解析，
-     * 直接输出 {@code Float#toString} 的 {@code 1.0E-4} 也能识别，省掉一次 BigDecimal 开销。
-     * </p>
-     *
-     * @param vector 1024 维向量
-     * @return 形如 {@code [0.1,0.2]} 的字面量
-     */
-    private String toVectorLiteral(float[] vector) {
-        StringBuilder builder = new StringBuilder(vector.length * 12).append('[');
-        for (int i = 0; i < vector.length; i++) {
-            if (i > 0) {
-                builder.append(',');
-            }
-            builder.append(vector[i]);
-        }
-        return builder.append(']').toString();
     }
 
     /**

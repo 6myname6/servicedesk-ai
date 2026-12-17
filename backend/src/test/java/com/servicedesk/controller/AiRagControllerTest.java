@@ -135,7 +135,7 @@ class AiRagControllerTest extends TenantTestSupport {
                 .citations(List.of(CitationVO.builder()
                         .articleId(21L)
                         .title("SLA 管理办法")
-                        .chunkId(2101L)
+                        .chunkId("chunk-2101")
                         .heading("2. 分级标准")
                         .snippet("P1：30 分钟响应，4 小时解决")
                         .score(0.91)

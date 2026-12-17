@@ -45,14 +45,14 @@ public final class RrfRanker {
      * @return 融合后的分块，按 RRF 分数倒序；同一分块只出现一次
      */
     public static List<KbChunkHit> merge(List<KbChunkHit> vectorHits, List<KbChunkHit> keywordHits, int topK) {
-        Map<Long, Double> scores = new LinkedHashMap<>();
-        Map<Long, KbChunkHit> hits = new LinkedHashMap<>();
+        Map<String, Double> scores = new LinkedHashMap<>();
+        Map<String, KbChunkHit> hits = new LinkedHashMap<>();
         accumulate(vectorHits, scores, hits);
         accumulate(keywordHits, scores, hits);
-        List<Long> ordered = new ArrayList<>(scores.keySet());
+        List<String> ordered = new ArrayList<>(scores.keySet());
         ordered.sort((left, right) -> Double.compare(scores.get(right), scores.get(left)));
         List<KbChunkHit> result = new ArrayList<>();
-        for (Long id : ordered) {
+        for (String id : ordered) {
             if (result.size() >= topK) {
                 break;
             }
@@ -68,7 +68,7 @@ public final class RrfRanker {
      * @param scores 分块 ID → RRF 分数
      * @param hits   分块 ID → 命中对象
      */
-    private static void accumulate(List<KbChunkHit> source, Map<Long, Double> scores, Map<Long, KbChunkHit> hits) {
+    private static void accumulate(List<KbChunkHit> source, Map<String, Double> scores, Map<String, KbChunkHit> hits) {
         for (int i = 0; i < source.size(); i++) {
             KbChunkHit hit = source.get(i);
             scores.merge(hit.getId(), 1.0 / (SMOOTHING + i + 1), Double::sum);

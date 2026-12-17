@@ -146,7 +146,7 @@ class SuggestPromptLoaderTest {
         return CitationVO.builder()
                 .articleId(11L)
                 .title(title)
-                .chunkId(1101L)
+                .chunkId("chunk-1101")
                 .heading(heading)
                 .snippet(snippet)
                 .score(0.87)

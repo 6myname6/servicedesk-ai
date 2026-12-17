@@ -21,8 +21,8 @@ public class CitationVO {
     /** 文章标题，跨库从 {@code kb_article} 补全 */
     private String title;
 
-    /** 分块 ID，用于定位到具体章节 */
-    private Long chunkId;
+    /** 分块 ID（Qdrant point UUID 字符串），用于定位到具体章节 */
+    private String chunkId;
 
     /** 章节标题，可空；为 null 时前端只展示文章标题 */
     private String heading;
