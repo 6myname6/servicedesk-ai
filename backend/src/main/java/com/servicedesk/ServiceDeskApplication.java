@@ -18,10 +18,9 @@ import org.springframework.scheduling.annotation.EnableScheduling;
  * <ul>
  * <li>{@code @SpringBootApplication}：组件扫描 + 自动配置，扫描范围为本包及子包</li>
  * <li>{@code @MapperScan}：只扫 MySQL 的 Mapper 并显式绑定 {@code mysqlSqlSessionFactory}；
- * PostgreSQL 的 Mapper 由 {@code DataSourceConfig} 单独扫描并绑定 {@code pgSqlSessionFactory}，
- * 两处不能合并——{@code @MapperScan} 是递归扫描且没有排除过滤器</li>
+ * 向量存储已迁至 Qdrant，不再有 PostgreSQL Mapper</li>
  * <li>{@code @ConfigurationPropertiesScan}：注册 JwtProperties / StorageProperties
- * / AiProperties</li>
+ * / AiProperties / QdrantProperties</li>
  * <li>{@code @EnableScheduling}：启用定时任务（SLA 超时扫描、令牌配额）</li>
  * <li>{@code @EnableAsync}：启用异步任务（知识库解析与索引）</li>
  * </ul>

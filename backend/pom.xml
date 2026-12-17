@@ -27,6 +27,12 @@
         <!-- 腾讯云 COS Java SDK：附件与知识库文档的对象存储实现 -->
         <cos.version>5.6.283</cos.version>
         <tika.version>4.2.0</tika.version>
+        <!-- Qdrant 官方 Java 客户端：知识分块与长期记忆的向量读写 -->
+        <qdrant.version>1.14.1</qdrant.version>
+        <!-- gRPC 编译期依赖：Qdrant 客户端 POM 把 grpc-protobuf/stub 标为 runtime，但公开 API 暴露了它们的类型 -->
+        <grpc.version>1.65.1</grpc.version>
+        <!-- 中文分词库：BM25 稀疏向量写入与查询共用 -->
+        <jieba.version>1.0.2</jieba.version>
     </properties>
 
     <dependencyManagement>
@@ -79,11 +85,6 @@
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <dependency>
-            <groupId>org.postgresql</groupId>
-            <artifactId>postgresql</artifactId>
-            <scope>runtime</scope>
-        </dependency>
 
         <dependency>
             <groupId>io.jsonwebtoken</groupId>
@@ -114,6 +115,30 @@
         <dependency>
             <groupId>dev.langchain4j</groupId>
             <artifactId>langchain4j-open-ai</artifactId>
+        </dependency>
+
+        <!-- 向量存储：Qdrant 官方 Java 客户端，承载 kb_chunk 与 ai_memory 两个 collection -->
+        <dependency>
+            <groupId>io.qdrant</groupId>
+            <artifactId>client</artifactId>
+            <version>${qdrant.version}</version>
+        </dependency>
+        <!-- Qdrant 客户端公开 API 暴露了 gRPC/protobuf 类型，必须显式补编译期依赖 -->
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-protobuf</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.grpc</groupId>
+            <artifactId>grpc-stub</artifactId>
+            <version>${grpc.version}</version>
+        </dependency>
+        <!-- BM25 稀疏向量需要客户端中文分词，写入与查询必须共用同一分词口径 -->
+        <dependency>
+            <groupId>com.huaban</groupId>
+            <artifactId>jieba-analysis</artifactId>
+            <version>${jieba.version}</version>
         </dependency>
 
         <dependency>
