@@ -13,6 +13,8 @@ import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.AiRagService;
 import com.servicedesk.service.support.KbRetriever;
+import com.servicedesk.service.support.QueryPreprocessor;
+import com.servicedesk.service.support.QueryPreprocessor.PreprocessResult;
 import com.servicedesk.service.support.RagConversationStore;
 import com.servicedesk.vo.AiRagChatVO;
 import com.servicedesk.vo.CitationVO;
@@ -36,16 +38,18 @@ import lombok.extern.slf4j.Slf4j;
  * <li>取登录人并校验问题与 topK，参数非法在检索之前就失败；</li>
  * <li>带 conversationId 时必须先验会话存在性（不存在 / 过期 / 非本人统一 404），
  * 否则非法会话会白跑一次 Embedding 与向量检索；</li>
- * <li>检索问题取「上一轮问题 + 当前问题」，解决追问省略主语时的召回问题；</li>
+ * <li>检索前先经共用预处理（{@link QueryPreprocessor}）：领域外或无意义问题直接返回固定拒答，
+ * {@code noAnswer=true}、空引用，不检索、不调用主模型、不写会话历史；</li>
+ * <li>放行时检索词用改写结果；预处理失败（改写结果等于原文）回退为「上一轮问题 + 当前问题」拼接；</li>
  * <li>无论是否命中都调用模型：无命中时由提示词约束模型区分「相关但未收录」与「与售后无关」，
- * 前者说明并建议转人工，后者委婉拒答，避免硬编码拒答把两类情况混为一谈；</li>
+ * 前者说明并建议转人工，后者委婉拒答；提示词【当前问题】与落库仍使用用户原话；</li>
  * <li>无命中（{@code noAnswer=true}）不写会话，只有真正有引用支撑的轮次进历史——
  * 拒答写进历史后，下一轮模型会把「没查到」当成事实依据；</li>
  * <li>引用始终取检索结果，不解析模型输出里的编号。</li>
  * </ol>
  *
  * <p>
- * 事务边界：只读，不加 {@code @Transactional}——不写 MySQL，且链路里横跨 Redis、PG 与 HTTP，
+ * 事务边界：只读，不加 {@code @Transactional}——不写 MySQL，且链路里横跨 Redis、Qdrant 与 HTTP，
  * 加事务只会白占连接。
  * </p>
  */
@@ -78,6 +82,9 @@ public class AiRagServiceImpl implements AiRagService {
     /** 问答场景提示词组装器，负责 system 与 user 两段 */
     private final RagPromptLoader ragPromptLoader;
 
+    /** 问题预处理器，负责售后领域门控与书面化改写（与工作模式共用） */
+    private final QueryPreprocessor queryPreprocessor;
+
     /**
      * 面向知识库的多轮问答。
      *
@@ -102,11 +109,31 @@ public class AiRagServiceImpl implements AiRagService {
             rounds = ragConversationStore.requireRounds(operator.id(), conversationId);
         }
 
-        // ② 检索问题 = 上一轮问题 + 当前问题：追问「那 P2 呢」也能召回
-        String lastQuestion = ragConversationStore.extractLastQuestion(rounds);
-        String retrievalQuery = lastQuestion.isEmpty() ? question : lastQuestion + "\n" + question;
+        // ② 预处理：领域外/无意义问题不经过 RAG 检索与记忆召回，直接调主模型委婉拒答
+        PreprocessResult preprocessResult = queryPreprocessor.preprocess(question, rounds);
+        if (!preprocessResult.relevant()) {
+            log.info("知识库问答预处理判定领域外，跳检索直接调主模型委婉拒答，conversationId={}，operatorId={}",
+                    conversationId, operator.id());
+            // 只有明确询问上文对话内容时才携带历史，避免无关问题被模型复述上一轮问题
+            List<String> refusalRounds = QueryPreprocessor.isHistoryQuestion(question) ? rounds : List.of();
+            String rawRefusal = aiGateway.chat(AiCallContext.of(AiScene.RAG, operator.id()),
+                    ragPromptLoader.refusalSystem(), ragPromptLoader.refusalUser(refusalRounds, question)).text();
+            String refusal = normalizeAnswer(rawRefusal, conversationId, true);
+            // 短路只写 Redis 短期会话轮次便于后续追问（如「我刚刚问了什么」），不写 MySQL 历史与长期记忆
+            ragConversationStore.appendRound(operator.id(), conversationId, question, refusal);
+            return AiRagChatVO.builder()
+                    .conversationId(conversationId)
+                    .answer(refusal)
+                    .citations(List.of())
+                    .noAnswer(true)
+                    .build();
+        }
 
-        // ③ 检索并标记命中情况：无命中不再短路，相关性判断交给模型
+        // ③ 检索问题：优先用改写结果；预处理 fail-open 时回退为「上一轮问题 + 当前问题」拼接
+        String lastQuestion = ragConversationStore.extractLastQuestion(rounds);
+        String retrievalQuery = resolveRetrievalQuery(question, lastQuestion, preprocessResult.rewritten());
+
+        // ④ 检索并标记命中情况：无命中不再短路，相关性判断交给模型
         List<CitationVO> citations = kbRetriever.retrieve(retrievalQuery, k);
         boolean noAnswer = citations.isEmpty();
         if (noAnswer) {
@@ -114,14 +141,13 @@ public class AiRagServiceImpl implements AiRagService {
                     conversationId, operator.id());
         }
 
-        // ④ 无论是否有引用都调模型，引用为空时由 rag.md 约束模型拒答或引导
+        // ⑤ 无论是否有引用都调模型，引用为空时由 rag.md 约束模型拒答或引导；提示词用用户原话
         String rawAnswer = aiGateway.chat(AiCallContext.of(AiScene.RAG, operator.id()),
                 ragPromptLoader.system(), ragPromptLoader.user(rounds, citations, question)).text();
         String answer = normalizeAnswer(rawAnswer, conversationId, noAnswer);
-        if (!noAnswer) {
-            // 只有有据可依的轮次进历史：拒答写进历史，下一轮模型会把它当成事实依据
-            ragConversationStore.appendRound(operator.id(), conversationId, question, answer);
-        }
+        // 无命中轮次也写入 Redis 短期会话，保证「我刚刚问了什么」等追问能拿到上文；
+        // 提示词约束历史对话只用于理解指代与回答对话内容，不能当成资料引用
+        ragConversationStore.appendRound(operator.id(), conversationId, question, answer);
 
         return AiRagChatVO.builder()
                 .conversationId(conversationId)
@@ -129,6 +155,28 @@ public class AiRagServiceImpl implements AiRagService {
                 .citations(citations)
                 .noAnswer(noAnswer)
                 .build();
+    }
+
+    /**
+     * 解析检索词：改写结果可用时直接使用，否则回退为「上一轮问题 + 当前问题」拼接。
+     *
+     * <p>
+     * 预处理 fail-open 时返回的改写结果等于用户原文，此时无法区分「模型认为无需改写」与
+     * 「预处理失败」，统一按失败口径拼上一轮问题，保证追问场景仍能召回。
+     * </p>
+     *
+     * @param question     当前问题原文
+     * @param lastQuestion 上一轮问题，可为 null 或空串
+     * @param rewritten    预处理返回的改写结果，可为 null
+     * @return 用于知识检索的查询文本
+     */
+    private String resolveRetrievalQuery(String question, String lastQuestion, String rewritten) {
+        boolean rewriteUsable = rewritten != null && !rewritten.isBlank() && !rewritten.equals(question);
+        if (rewriteUsable) {
+            return rewritten;
+        }
+        String last = lastQuestion == null ? "" : lastQuestion;
+        return last.isEmpty() ? question : last + "\n" + question;
     }
 
     /**

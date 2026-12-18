@@ -4,6 +4,10 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -15,7 +19,9 @@ import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiChatResult;
 import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.exception.BusinessException;
+import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.entity.enums.AiScene;
+import com.servicedesk.service.ai.AiGateway.StreamCallbacks;
 
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
@@ -24,19 +30,27 @@ import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.TextContent;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.chat.request.ChatRequest;
 import dev.langchain4j.model.chat.response.ChatResponse;
+import dev.langchain4j.model.chat.response.PartialResponse;
+import dev.langchain4j.model.chat.response.PartialResponseContext;
+import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.model.chat.response.StreamingHandle;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.output.TokenUsage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -66,6 +80,9 @@ class AiGatewayImplTest {
     /** 文本模型替身。 */
     private ChatModel chatModel;
 
+    /** 流式文本模型替身。 */
+    private StreamingChatModel streamingChatModel;
+
     /** 向量模型替身，视觉与文本用例都不触发调用。 */
     private EmbeddingModel embeddingModel;
 
@@ -74,6 +91,9 @@ class AiGatewayImplTest {
 
     /** 真实线程池，超时用例必须有真实线程才能复现。 */
     private ExecutorService executor;
+
+    /** 真实流式超时调度器，超时用例必须有真实调度线程才能复现。 */
+    private ScheduledExecutorService streamScheduler;
 
     /** 图片输入守卫替身，默认返回空列表，视觉用例按需打桩。 */
     private ImageUrlGuard imageUrlGuard;
@@ -90,12 +110,14 @@ class AiGatewayImplTest {
     @BeforeEach
     void setUp() {
         chatModel = mock(ChatModel.class);
+        streamingChatModel = mock(StreamingChatModel.class);
         embeddingModel = mock(EmbeddingModel.class);
         llmCallRecorder = mock(LlmCallRecorder.class);
         imageUrlGuard = mock(ImageUrlGuard.class);
         executor = Executors.newFixedThreadPool(2);
-        gateway = new AiGatewayImpl(properties("test-key"), chatModel, embeddingModel, llmCallRecorder, executor,
-                imageUrlGuard);
+        streamScheduler = Executors.newSingleThreadScheduledExecutor();
+        gateway = new AiGatewayImpl(properties("test-key"), chatModel, streamingChatModel, embeddingModel,
+                llmCallRecorder, executor, streamScheduler, imageUrlGuard);
         context = new AiCallContext(AiScene.CLASSIFY, 1L, TRACE_ID);
     }
 
@@ -105,6 +127,8 @@ class AiGatewayImplTest {
     @AfterEach
     void tearDown() {
         executor.shutdownNow();
+        streamScheduler.shutdownNow();
+        TenantContext.clear();
     }
 
     /**
@@ -114,7 +138,8 @@ class AiGatewayImplTest {
     @DisplayName("未配置 Key：返回 503 且不调用模型")
     void shouldRejectWhenKeyMissing() {
         AiGatewayImpl gatewayWithoutKey =
-                new AiGatewayImpl(properties(""), chatModel, embeddingModel, llmCallRecorder, executor, imageUrlGuard);
+                new AiGatewayImpl(properties(""), chatModel, streamingChatModel, embeddingModel, llmCallRecorder,
+                        executor, streamScheduler, imageUrlGuard);
 
         assertThatThrownBy(() -> gatewayWithoutKey.chat(context, "你是工单分类助手", "空压机运行异响"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
@@ -217,7 +242,8 @@ class AiGatewayImplTest {
     @DisplayName("问答超时：按独立 rag 档截断，不复用 suggest 档")
     void shouldTimeoutByRagLimit() {
         AiGatewayImpl ragGateway = new AiGatewayImpl(properties("test-key", Duration.ofMillis(100)),
-                chatModel, embeddingModel, llmCallRecorder, executor, imageUrlGuard);
+                chatModel, streamingChatModel, embeddingModel, llmCallRecorder, executor, streamScheduler,
+                imageUrlGuard);
         AiCallContext ragContext = new AiCallContext(AiScene.RAG, 1L, "trace-rag-001");
         when(chatModel.chat(any(ChatRequest.class))).thenAnswer(invocation -> {
             Thread.sleep(2_000L);
@@ -257,8 +283,8 @@ class AiGatewayImplTest {
         ExecutorService closedExecutor = Executors.newSingleThreadExecutor();
         closedExecutor.shutdown();
         AiGatewayImpl gatewayWithClosedExecutor =
-                new AiGatewayImpl(properties("test-key"), chatModel, embeddingModel, llmCallRecorder, closedExecutor,
-                        imageUrlGuard);
+                new AiGatewayImpl(properties("test-key"), chatModel, streamingChatModel, embeddingModel,
+                        llmCallRecorder, closedExecutor, streamScheduler, imageUrlGuard);
 
         assertThatThrownBy(() -> gatewayWithClosedExecutor.chat(context, "你是工单分类助手", "空压机运行异响"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
@@ -311,6 +337,143 @@ class AiGatewayImplTest {
         assertThat(userMessage.contents()).hasSize(2);
         assertThat(userMessage.contents().get(0)).isInstanceOf(TextContent.class);
         assertThat(userMessage.contents().get(1)).isInstanceOf(ImageContent.class);
+    }
+
+    /**
+     * 流式成功：分段回调、完成回调与成功计量，token 与同步口径一致。
+     */
+    @Test
+    @DisplayName("流式成功：分段输出、完成回调并写入成功计量")
+    void shouldStreamDeltasAndRecordSuccess() {
+        doAnswer(invocation -> {
+            StreamingChatResponseHandler handler = invocation.getArgument(1);
+            handler.onPartialResponse("先断电检查轴承间隙，");
+            handler.onPartialResponse("再检查皮带张紧度。");
+            handler.onCompleteResponse(response("先断电检查轴承间隙，再检查皮带张紧度。", 100, 30));
+            return null;
+        }).when(streamingChatModel).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+        AiCallContext streamContext = new AiCallContext(AiScene.RAG, 1L, "trace-stream-001");
+
+        gateway.chatStream(streamContext, "你是知识库问答助手", "空压机异响怎么排查", callbacks);
+
+        verify(callbacks).onDelta("先断电检查轴承间隙，");
+        verify(callbacks).onDelta("再检查皮带张紧度。");
+        verify(callbacks).onComplete();
+        verify(llmCallRecorder).recordSuccess(eq(streamContext), eq("qwen-plus"), eq(100), eq(30), anyLong());
+    }
+
+    /**
+     * 流式未配置 Key：同步返回 503，不调用模型与计量。
+     */
+    @Test
+    @DisplayName("流式未配置 Key：同步返回 503")
+    void shouldRejectStreamWhenKeyMissing() {
+        AiGatewayImpl gatewayWithoutKey = new AiGatewayImpl(properties(""), chatModel, streamingChatModel,
+                embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard);
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+
+        assertThatThrownBy(() -> gatewayWithoutKey.chatStream(context, "system", "问题", callbacks))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(503));
+        verifyNoInteractions(streamingChatModel, llmCallRecorder, callbacks);
+    }
+
+    /**
+     * 供应商未返回 usage：token 按 0 记录，不中断完成回调。
+     */
+    @Test
+    @DisplayName("流式缺少 usage：token 记 0 并正常完成")
+    void shouldTreatMissingStreamUsageAsZeroTokens() {
+        doAnswer(invocation -> {
+            StreamingChatResponseHandler handler = invocation.getArgument(1);
+            handler.onCompleteResponse(ChatResponse.builder().aiMessage(AiMessage.from("ok"))
+                    .modelName("qwen-plus").build());
+            return null;
+        }).when(streamingChatModel).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+
+        gateway.chatStream(context, "system", "问题", callbacks);
+
+        verify(callbacks).onComplete();
+        verify(llmCallRecorder).recordSuccess(eq(context), eq("qwen-plus"), eq(0), eq(0), anyLong());
+    }
+
+    /**
+     * 上游失败：统一映射 503 回调并记录失败计量。
+     */
+    @Test
+    @DisplayName("流式上游异常：回调 503 并记录失败计量")
+    void shouldCallback503WhenStreamUpstreamFails() {
+        doAnswer(invocation -> {
+            StreamingChatResponseHandler handler = invocation.getArgument(1);
+            handler.onError(new RuntimeException("429 Too Many Requests"));
+            return null;
+        }).when(streamingChatModel).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+
+        gateway.chatStream(context, "system", "问题", callbacks);
+
+        ArgumentCaptor<BusinessException> errorCaptor = ArgumentCaptor.forClass(BusinessException.class);
+        verify(callbacks).onError(errorCaptor.capture());
+        assertThat(errorCaptor.getValue().getCode()).isEqualTo(503);
+        verify(llmCallRecorder).recordFailure(eq(context), eq("qwen-plus"), anyLong(), anyString());
+    }
+
+    /**
+     * 流式超时：按场景超时档截断，取消上游流并回调 503，记录失败计量。
+     */
+    @Test
+    @DisplayName("流式超时：按场景档取消并回调 503")
+    void shouldTimeoutStreamBySceneLimit() {
+        AiGatewayImpl ragGateway = new AiGatewayImpl(properties("test-key", Duration.ofMillis(100)), chatModel,
+                streamingChatModel, embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard);
+        StreamingHandle handle = mock(StreamingHandle.class);
+        doAnswer(invocation -> {
+            StreamingChatResponseHandler handler = invocation.getArgument(1);
+            handler.onPartialResponse(new PartialResponse("迟到"), new PartialResponseContext(handle));
+            return null;
+        }).when(streamingChatModel).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+        AiCallContext ragContext = new AiCallContext(AiScene.RAG, 1L, "trace-stream-timeout");
+
+        ragGateway.chatStream(ragContext, "system", "问题", callbacks);
+
+        ArgumentCaptor<BusinessException> errorCaptor = ArgumentCaptor.forClass(BusinessException.class);
+        verify(callbacks, timeout(2_000)).onError(errorCaptor.capture());
+        assertThat(errorCaptor.getValue().getCode()).isEqualTo(503);
+        assertThat(errorCaptor.getValue().getMessage()).contains("超时");
+        verify(handle).cancel();
+        verify(llmCallRecorder).recordFailure(eq(ragContext), eq("qwen-plus"), anyLong(), contains("超时"));
+    }
+
+    /**
+     * 计量回调线程没有请求上下文：流式完成时恢复调用方租户快照，保证 llm_call.tenant_id 正确。
+     */
+    @Test
+    @DisplayName("流式计量：回调线程恢复调用方租户上下文")
+    void shouldRestoreTenantContextWhenMeteringStream() throws Exception {
+        TenantContext.set(99L, "TENANT", "t-tenant");
+        AtomicReference<StreamingChatResponseHandler> handlerRef = new AtomicReference<>();
+        doAnswer(invocation -> {
+            handlerRef.set(invocation.getArgument(1));
+            return null;
+        }).when(streamingChatModel).chat(any(ChatRequest.class), any(StreamingChatResponseHandler.class));
+        AtomicLong meteredTenant = new AtomicLong(-1L);
+        doAnswer(invocation -> {
+            meteredTenant.set(TenantContext.get() == null ? -1L : TenantContext.get());
+            return null;
+        }).when(llmCallRecorder).recordSuccess(any(), anyString(), anyInt(), anyInt(), anyLong());
+        StreamCallbacks callbacks = mock(StreamCallbacks.class);
+
+        gateway.chatStream(context, "system", "问题", callbacks);
+        Thread callbackThread = new Thread(() -> handlerRef.get().onCompleteResponse(response("ok", 10, 5)));
+        callbackThread.start();
+        callbackThread.join(2_000);
+
+        verify(callbacks, timeout(2_000)).onComplete();
+        assertThat(meteredTenant.get()).isEqualTo(99L);
+        assertThat(TenantContext.get()).isEqualTo(99L);
     }
 
     /**

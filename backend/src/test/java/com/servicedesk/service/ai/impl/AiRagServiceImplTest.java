@@ -27,6 +27,8 @@ import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.dto.request.ai.AiRagChatRequest;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.support.KbRetriever;
+import com.servicedesk.service.support.QueryPreprocessor;
+import com.servicedesk.service.support.QueryPreprocessor.PreprocessResult;
 import com.servicedesk.service.support.RagConversationStore;
 import com.servicedesk.vo.AiRagChatVO;
 import com.servicedesk.vo.CitationVO;
@@ -53,6 +55,9 @@ class AiRagServiceImplTest {
     /** 提示词组装器替身 */
     private RagPromptLoader ragPromptLoader;
 
+    /** 问题预处理器替身 */
+    private QueryPreprocessor queryPreprocessor;
+
     /** 被测服务 */
     private AiRagServiceImpl service;
 
@@ -65,13 +70,20 @@ class AiRagServiceImplTest {
         kbRetriever = mock(KbRetriever.class);
         aiGateway = mock(AiGateway.class);
         ragPromptLoader = mock(RagPromptLoader.class);
-        service = new AiRagServiceImpl(ragConversationStore, kbRetriever, aiGateway, ragPromptLoader);
+        queryPreprocessor = mock(QueryPreprocessor.class);
+        service = new AiRagServiceImpl(ragConversationStore, kbRetriever, aiGateway, ragPromptLoader,
+                queryPreprocessor);
 
         UserContext.set(new LoginUser(7L, "eng1", "工程师", "ENGINEER", null));
         when(ragPromptLoader.system()).thenReturn("SYSTEM");
         when(ragPromptLoader.user(anyList(), anyList(), anyString())).thenReturn("USER");
+        when(ragPromptLoader.refusalSystem()).thenReturn("REFUSE_SYSTEM");
+        when(ragPromptLoader.refusalUser(anyList(), anyString())).thenReturn("REFUSE_USER");
         // 无历史时提取结果为空串，需要显式打桩：Mockito 对未打桩的 String 返回 null
         when(ragConversationStore.extractLastQuestion(anyList())).thenReturn("");
+        // 默认模拟预处理 fail-open：改写结果等于原文，走「上一轮问题 + 当前问题」回退分支
+        when(queryPreprocessor.preprocess(anyString(), anyList()))
+                .thenAnswer(invocation -> new PreprocessResult(true, invocation.getArgument(0)));
     }
 
     /**
@@ -102,7 +114,9 @@ class AiRagServiceImplTest {
         assertThat(result.getCitations()).isEmpty();
         verify(kbRetriever).retrieve("今天天气怎么样？", 5);
         verify(aiGateway).chat(any(AiCallContext.class), eq("SYSTEM"), eq("USER"));
-        verify(ragConversationStore, never()).appendRound(any(), any(), any(), any());
+        // 无命中轮次也写入 Redis 短期会话，保证后续「我刚刚问了什么」等追问能拿到上文
+        verify(ragConversationStore).appendRound(7L, "conv-1", "今天天气怎么样？",
+                "这个问题不在知识库范围内，建议转人工处理。");
     }
 
     /**
@@ -138,7 +152,8 @@ class AiRagServiceImplTest {
 
         assertThat(result.getNoAnswer()).isTrue();
         assertThat(result.getAnswer()).isEqualTo("知识库暂未收录相关内容，建议转人工处理。");
-        verify(ragConversationStore, never()).appendRound(any(), any(), any(), any());
+        verify(ragConversationStore).appendRound(7L, "conv-1", "无关问题",
+                "知识库暂未收录相关内容，建议转人工处理。");
     }
 
     /**
@@ -221,6 +236,100 @@ class AiRagServiceImplTest {
 
         assertThat(result.getAnswer()).isEqualTo("已找到相关资料，请参考下方引用。");
         verify(ragConversationStore).appendRound(7L, "conv-1", "问题", "已找到相关资料，请参考下方引用。");
+    }
+
+    /**
+     * 预处理判定领域外：不经过 RAG 检索与记忆召回，直接调主模型委婉拒答，不写会话轮次。
+     */
+    @Test
+    @DisplayName("预处理短路：领域外跳检索，直接调主模型委婉拒答")
+    void shouldShortCircuitWhenPreprocessRejects() {
+        when(ragConversationStore.generateConversationId()).thenReturn("conv-1");
+        when(queryPreprocessor.preprocess(anyString(), anyList()))
+                .thenReturn(new PreprocessResult(false, "1+1 等于几"));
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("抱歉，这个问题超出了我能回答的知识库范围。",
+                        "qwen-plus", 10, 20, 100L, "trace"));
+
+        AiRagChatVO result = service.chat(request("1+1 等于几", null, null));
+
+        assertThat(result.getConversationId()).isEqualTo("conv-1");
+        assertThat(result.getAnswer()).isEqualTo("抱歉，这个问题超出了我能回答的知识库范围。");
+        assertThat(result.getNoAnswer()).isTrue();
+        assertThat(result.getCitations()).isEmpty();
+        verifyNoInteractions(kbRetriever);
+        verify(aiGateway).chat(any(AiCallContext.class), eq("REFUSE_SYSTEM"), eq("REFUSE_USER"));
+        // 无关问题不携带历史，避免模型复述上一轮问题
+        verify(ragPromptLoader).refusalUser(eq(List.of()), eq("1+1 等于几"));
+        // 短路只写 Redis 短期会话轮次，便于后续追问「我刚刚问了什么」
+        verify(ragConversationStore).appendRound(7L, "conv-1", "1+1 等于几",
+                "抱歉，这个问题超出了我能回答的知识库范围。");
+    }
+
+    /**
+     * 预处理短路但用户询问上文：携带历史对话交给主模型如实回答。
+     */
+    @Test
+    @DisplayName("预处理短路：询问上文时携带历史对话")
+    void shouldPassHistoryWhenShortCircuitQuestionAsksHistory() {
+        List<String> rounds = List.of("Q: 扫码枪连不上 MES 怎么排查？\nA: 知识库暂未收录");
+        when(ragConversationStore.requireRounds(7L, "conv-1")).thenReturn(rounds);
+        when(queryPreprocessor.preprocess(eq("我刚刚问了什么"), eq(rounds)))
+                .thenReturn(new PreprocessResult(false, "我刚刚问了什么"));
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("你刚刚问的是扫码枪连不上MES怎么排查。",
+                        "qwen-plus", 10, 20, 100L, "trace"));
+
+        AiRagChatVO result = service.chat(request("我刚刚问了什么", "conv-1", null));
+
+        assertThat(result.getNoAnswer()).isTrue();
+        assertThat(result.getAnswer()).isEqualTo("你刚刚问的是扫码枪连不上MES怎么排查。");
+        assertThat(result.getCitations()).isEmpty();
+        verify(ragPromptLoader).refusalUser(eq(rounds), eq("我刚刚问了什么"));
+        verify(ragConversationStore).appendRound(7L, "conv-1", "我刚刚问了什么",
+                "你刚刚问的是扫码枪连不上MES怎么排查。");
+    }
+
+    /**
+     * 预处理放行：检索词用改写结果，提示词【当前问题】与落库仍用用户原话。
+     */
+    @Test
+    @DisplayName("预处理放行：检索用改写词，提示词与落库用原话")
+    void shouldUseRewrittenForRetrievalAndRawForPrompt() {
+        List<CitationVO> citations = List.of(citation(21L, "空压机异响排查手册", "3.2 轴承检查"));
+        when(ragConversationStore.requireRounds(7L, "conv-1")).thenReturn(List.of());
+        when(queryPreprocessor.preprocess(eq("那个异响咋弄"), anyList()))
+                .thenReturn(new PreprocessResult(true, "空压机运行时出现异响的排查步骤"));
+        when(kbRetriever.retrieve(anyString(), eq(5))).thenReturn(citations);
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("先检查轴承间隙 [1]", "qwen-plus", 10, 20, 100L, "trace"));
+
+        AiRagChatVO result = service.chat(request("那个异响咋弄", "conv-1", null));
+
+        assertThat(result.getNoAnswer()).isFalse();
+        verify(kbRetriever).retrieve("空压机运行时出现异响的排查步骤", 5);
+        verify(ragPromptLoader).user(anyList(), eq(citations), eq("那个异响咋弄"));
+        verify(ragConversationStore).appendRound(7L, "conv-1", "那个异响咋弄", "先检查轴承间隙 [1]");
+    }
+
+    /**
+     * 预处理 fail-open：改写结果等于原文时，检索词回退为「上一轮问题 + 当前问题」拼接。
+     */
+    @Test
+    @DisplayName("预处理 fail-open：检索词回退为上一轮问题加当前问题")
+    void shouldFallbackToConcatenatedQueryWhenPreprocessFailOpen() {
+        List<String> rounds = List.of("Q: 上一问\nA: 上一答");
+        when(ragConversationStore.requireRounds(7L, "conv-1")).thenReturn(rounds);
+        when(ragConversationStore.extractLastQuestion(rounds)).thenReturn("上一问");
+        when(queryPreprocessor.preprocess(eq("当前问"), eq(rounds)))
+                .thenReturn(new PreprocessResult(true, "当前问"));
+        when(kbRetriever.retrieve(anyString(), eq(5))).thenReturn(List.of());
+        when(aiGateway.chat(any(AiCallContext.class), anyString(), anyString()))
+                .thenReturn(new AiChatResult("拒答", "qwen-plus", 1, 1, 1L, "trace"));
+
+        service.chat(request("当前问", "conv-1", null));
+
+        verify(kbRetriever).retrieve("上一问\n当前问", 5);
     }
 
     /**

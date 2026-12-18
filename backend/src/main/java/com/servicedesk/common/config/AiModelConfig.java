@@ -1,9 +1,11 @@
 package com.servicedesk.common.config;
 
 import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.StreamingChatModel;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
+import dev.langchain4j.model.openai.OpenAiStreamingChatModel;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -13,7 +15,7 @@ import java.time.Duration;
 import java.util.Objects;
 
 /**
- * AI 模型装配：文本与 Embedding 两个 Bean。
+ * AI 模型装配：文本、流式文本与 Embedding 三个 Bean。
  *
  * <p>
  * 属于公共配置层。职责只有一件——把 {@link AiProperties} 变成可注入的模型实例，
@@ -66,6 +68,33 @@ public class AiModelConfig {
     AiProperties.Chat chat = properties.chat();
     return buildChat(chat, chat.model(), chat.temperature(),
         Objects.requireNonNullElse(chat.timeout(), MODEL_TIMEOUT));
+  }
+
+  /**
+   * 流式文本模型，对话模式流式问答（接口 7.7）使用。
+   *
+   * <p>
+   * 与文本模型同供应商、同 Key、同模型名与采样参数，只把调用方式换成流式回调；
+   * 场景超时与计量仍由 {@code AiGateway} 统一控制，这里只设置模型级读超时与重试次数。
+   * </p>
+   *
+   * @param properties AI 配置
+   * @return 流式 ChatModel
+   */
+  @Bean
+  public StreamingChatModel streamingChatModel(AiProperties properties) {
+    warnIfChatKeyMissing(properties);
+    AiProperties.Chat chat = properties.chat();
+    return OpenAiStreamingChatModel.builder()
+        .baseUrl(chat.baseUrl())
+        .apiKey(chat.apiKey())
+        .modelName(chat.model())
+        .temperature(chat.temperature())
+        .timeout(Objects.requireNonNullElse(chat.timeout(), MODEL_TIMEOUT))
+        // 流式模型不支持自动重试：一次失败重试会放大首字延迟，重试统一由前端发起
+        .logRequests(chat.logRequests())
+        .logResponses(false)
+        .build();
   }
 
   /**

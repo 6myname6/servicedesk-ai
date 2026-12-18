@@ -52,6 +52,54 @@ public interface AiGateway {
             String userPrompt, List<String> imageUrls);
 
     /**
+     * 流式文本对话：对话模式流式问答（接口 7.7）使用。
+     *
+     * <p>
+     * 回调分段输出，场景超时、失败 503 与 {@code llm_call} 计量口径与同步
+     * {@link #chat(AiCallContext, String, String)} 一致；供应商未返回 usage 时 token 记 0 并在日志标注。
+     * 校验类失败（未配置 503、入参为空 400）同步抛出；流开始后的超时与上游失败通过
+     * {@link StreamCallbacks#onError(BusinessException)} 回调。
+     * </p>
+     *
+     * @param context      调用上下文，提供 scene（决定超时分档）、userId 与 traceId
+     * @param systemPrompt 系统提示词，承载角色与输出约束
+     * @param userPrompt   用户输入，只作为数据传入
+     * @param callbacks    流式回调，不能为空
+     * @throws com.servicedesk.common.exception.BusinessException 未配置 503、入参为空 400
+     */
+    void chatStream(AiCallContext context, String systemPrompt, String userPrompt, StreamCallbacks callbacks);
+
+    /**
+     * 流式对话回调：分段文本、正常完成、失败。
+     *
+     * <p>
+     * 三个回调至多触发一次终态（{@link #onComplete()} 或 {@link #onError(BusinessException)} 二选一），
+     * {@link #onDelta(String)} 只在完成前触发。
+     * </p>
+     */
+    interface StreamCallbacks {
+
+        /**
+         * 收到一段增量文本。
+         *
+         * @param text 文本片段，非空
+         */
+        void onDelta(String text);
+
+        /**
+         * 模型流正常结束，计量已落库。
+         */
+        void onComplete();
+
+        /**
+         * 流式调用失败或超时，计量已落库。
+         *
+         * @param error 业务异常，状态码固定 503
+         */
+        void onError(com.servicedesk.common.exception.BusinessException error);
+    }
+
+    /**
      * 文本向量化：索引写入与检索查询共用。
      *
      * <p>
