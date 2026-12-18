@@ -51,7 +51,7 @@ class SlaEscalationServiceImplTest extends TenantTestSupport {
   /** 测试用明文密码，满足 sys_user 的存储要求，用例不校验密码。 */
   private static final String RAW_PASSWORD = "Passw0rd!";
 
-  /** 被测服务，直接调用 {@code escalateOverdue()}，不依赖真实的一分钟调度。 */
+  /** 被测服务，直接调用 {@code escalateOverdue()}，不依赖真实调度。 */
   @Autowired
   private SlaEscalationService slaEscalationService;
 

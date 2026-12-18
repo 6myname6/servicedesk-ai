@@ -190,7 +190,7 @@ public class TicketServiceImpl implements TicketService {
         Ticket ticket = buildTicket(request, customer, device, category, urgency, policy,
                 operator.id(), now, responseDeadline, resolveDeadline);
         insertWithUniqueTicketNo(ticket);
-        // deadline 已落库，投递失败不影响建单：延迟队列失败时由每分钟扫描兜底
+        // deadline 已落库，投递失败不影响建单：延迟队列失败时由兜底扫描补齐
         slaDeadlinePublisher.publish(ticket);
         // 建单事件先于附件事件：同一秒内先有 CREATE，再按挂载顺序追加 ATTACH
         ticketEventMapper.insert(buildCreateEvent(ticket.getId(), operator.id(), now));

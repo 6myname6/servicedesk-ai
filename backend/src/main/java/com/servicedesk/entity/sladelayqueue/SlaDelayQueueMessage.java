@@ -55,7 +55,7 @@ public record SlaDelayQueueMessage(Long tenantId, Long ticketId, String escalati
      * <p>
      * 任一字段缺失、类型不在 {@link #TYPES} 内、数字不可解析都返回 {@code null}，
      * 由调用方转入死信队列，不抛异常打断消费循环。改造前投递的三段旧成员同样返回 {@code null}，
-     * 超时升级由每分钟扫描兜底。
+     * 超时升级由兜底扫描补齐。
      * </p>
      *
      * @param member 队列成员

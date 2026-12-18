@@ -26,7 +26,7 @@ import lombok.extern.slf4j.Slf4j;
  * 因此取消息必须非阻塞，不能占用整秒；</li>
  * <li>批量：单轮上限 {@value #BATCH} 条，积压留到下一轮，避免长时间占用线程；</li>
  * <li>失败：单条升级抛异常时转入死信队列并记 error，不中断本轮；消息已从待消费队列取出，
- * 不会自动重投，同一条超时升级由分钟扫描兜底；</li>
+ * 不会自动重投，同一条超时升级由兜底扫描补齐；</li>
  * <li>幂等：不在这里判状态，全部交给 {@link SlaEscalationService#escalateOne(Long, String)}
  * 的条件更新，重复消息只会得到 {@code false}。</li>
  * </ul>

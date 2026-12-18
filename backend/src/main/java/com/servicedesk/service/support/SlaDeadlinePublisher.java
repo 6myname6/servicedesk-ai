@@ -28,7 +28,7 @@ import lombok.extern.slf4j.Slf4j;
  * <ul>
  * <li>只投递非空的 deadline，缺策略导致的空值不产生消息；</li>
  * <li>Redis 写入不参与 MySQL 事务（编码规范 4.3）：投递失败只记 warn，不回滚建单 / 编辑，
- * 由每分钟扫描兜底补齐——升级入口本身具备幂等，不会重复升级；</li>
+ * 由兜底扫描补齐——升级入口本身具备幂等，不会重复升级；</li>
  * <li>时刻换算统一用注入的 {@link Clock} 时区，禁止直接使用系统默认时区。</li>
  * </ul>
  */
@@ -85,7 +85,7 @@ public class SlaDeadlinePublisher {
             slaDelayQueue.enqueue(new SlaDelayQueueMessage(tenantId, ticketId, type, executeAtMillis));
         } catch (DataAccessException e) {
             // 队列只是准点触发的手段，扫描兜底仍在，因此不把异常抛给建单 / 编辑
-            log.warn("SLA 延迟消息投递失败，本次由每分钟扫描兜底, tenantId={}, ticketId={}, type={}",
+            log.warn("SLA 延迟消息投递失败，本次由兜底扫描补齐, tenantId={}, ticketId={}, type={}",
                     tenantId, ticketId, type, e);
         }
     }

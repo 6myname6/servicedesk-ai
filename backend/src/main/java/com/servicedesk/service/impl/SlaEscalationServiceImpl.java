@@ -33,15 +33,17 @@ import java.util.List;
  * </p>
  * <ol>
  * <li>{@link #escalateOne(Long, String)}：延迟队列消费端在 deadline 到点时逐条调用（准点路径）；</li>
- * <li>{@link #escalateOverdue()}：每分钟扫描兜底，补偿投递失败、Redis 不可用与历史数据（补偿路径）。</li>
+ * <li>{@link #escalateOverdue()}：固定延迟扫描兜底（默认 5 分钟，可用
+ * {@code servicedesk.sla.fallback-scan-interval-ms} 覆盖，启动后立即执行一轮），
+ * 补偿投递失败、Redis 不可用与历史数据（补偿路径）。</li>
  * </ol>
  *
  * <p>
  * 单条链路固定为三步：
  * </p>
  * <ol>
- * <li>按索引 {@code idx_sla_response} / {@code idx_sla_resolve}
- * 扫出本轮已过期且未升级的工单；</li>
+ * <li>按索引 {@code idx_tenant_sla_response} / {@code idx_tenant_sla_resolve}
+ * 扫出本轮已过期且未升级的工单（索引先按升级标记与处理时间收窄，只触及待升级行）；</li>
  * <li>逐条做条件更新，把 {@code *_escalated_at} 置为当前时刻，影响行数为 1 才算抢到升级权；</li>
  * <li>抢到升级权才写 {@code ESCALATE} 事件，{@code operator_id} 留空表示系统事件。</li>
  * </ol>
@@ -88,14 +90,16 @@ public class SlaEscalationServiceImpl implements SlaEscalationService {
      * 扫描并升级本轮全部超时工单。
      *
      * <p>
-     * 由 {@code @Scheduled} 每分钟第 0 秒触发；方法本身也可被测试或补偿脚本直接调用，
+     * 由 {@code @Scheduled} 固定延迟触发：默认 5 分钟，可用
+     * {@code servicedesk.sla.fallback-scan-interval-ms} 覆盖；启动后立即执行一轮，
+     * 补偿停机窗口内漏掉的升级。方法本身也可被测试或补偿脚本直接调用，
      * 两者走同一套事务与幂等逻辑。
      * </p>
      *
      * @return 本轮实际升级的次数（响应 + 解决）
      */
     @Override
-    @Scheduled(cron = "0  * * * * *", zone = "Asia/Shanghai")
+    @Scheduled(fixedDelayString = "${servicedesk.sla.fallback-scan-interval-ms:300000}")
     @Transactional(rollbackFor = Exception.class)
     public int escalateOverdue() {
         // 基准时刻只取一次并截到秒：扫描条件、升级标记与事件时间必须同源
@@ -114,7 +118,7 @@ public class SlaEscalationServiceImpl implements SlaEscalationService {
         }
         int total = responseCount + resolveCount;
         if (total == 0) {
-            // 绝大多数轮次没有超时单，用 debug 避免每分钟刷一条 info
+            // 绝大多数轮次没有超时单，用 debug 避免每轮刷一条 info
             log.debug("SLA 超时扫描完成，本轮无新增升级, now={}", now);
         } else {
             log.info("SLA 超时扫描完成, responseCount={}, resolveCount={}, now={}",
