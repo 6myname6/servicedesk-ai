@@ -9,7 +9,7 @@
 ## Summary
 
 - **对话模式**：前置预处理（领域门控 + 书面化改写）→ 记忆召回 → Qdrant 混合检索（dense + BM25 双路召回，应用层 RRF 融合）→ Prompt 拼装 → SSE 流式输出 → 异步写入会话历史与长期记忆。
-- **共用预处理**：一次模型调用同时完成售后领域门控与书面化改写（计量场景 `PREPROCESS`，超时 4s、fail-open）。明确领域外或无检索意义的输入直接返回固定拒答，不检索、不调主模型、不写会话历史与长期记忆；工作模式复用同一组件，其短路响应与 0 步运行记录口径见 002。
+- **共用预处理**：一次模型调用同时完成售后领域门控与书面化改写（计量场景 `PREPROCESS`，超时 4s、fail-open）。明确领域外或无检索意义的输入时，对话模式不做知识库检索与记忆召回，直接调用主模型结合【历史对话】生成委婉拒答或回答对话内容（`noAnswer=true`、空引用），只写 Redis 短期会话轮次、不写 MySQL 历史会话与长期记忆；工作模式复用同一组件，其短路响应与 0 步运行记录口径见 002。
 - **状态隔离**：对话的会话与记忆不进入工作模式上下文，工作模式的运行轨迹不写入对话历史。
 
 对既有代码的改动集中在五处：`AiGateway` 增加流式重载、`AiChatResult` 修正首字段命名、新增流式模型 Bean 与异步支持配置、新增对话会话与消息表、**知识库向量检索从 PostgreSQL/pgvector 全量迁到 Qdrant 并下线 PG 数据源**；另新增共用预处理 `QueryPreprocessor` 与 `AiScene.PREPROCESS` 超时档。
@@ -112,7 +112,7 @@
 1. **Controller 线程**：鉴权已完成，抓取 `LoginUser` 与 `TenantContext` 快照 → 创建 `SseEmitter(70s)` → 提交到流式线程池 → 立即返回
 2. **流式线程**：设置租户与用户上下文（`finally` 清理）
 3. 校验参数 → 校验 `conversationId`（沿用现有 Redis 会话，不存在 / 过期 / 非本人 404）
-4. **预处理**：`QueryPreprocessor` 传入当前问题与最近轮次，一次调用产出 `{relevant, rewritten}`；`relevant=false` 时直接推 `citations`（空、`noAnswer=true`）→ `delta`（固定拒答）→ `done`，不检索、不调主模型、不写历史与记忆；预处理失败按原文放行，检索词回退为「上一轮问题 + 当前问题」拼接
+4. **预处理**：`QueryPreprocessor` 传入当前问题与最近轮次，一次调用产出 `{relevant, rewritten}`；`relevant=false` 时不经过知识库检索与记忆召回，直接推 `citations`（空、`noAnswer=true`）→ 流式 `delta`（主模型委婉拒答或回答对话内容）→ `done`，只写 Redis 短期会话轮次、不写 MySQL 历史与长期记忆；预处理失败按原文放行，检索词回退为「上一轮问题 + 当前问题」拼接
 5. **记忆召回**：问题向量化 → 在 Qdrant `ai_memory` 按 `tenant_id` + `user_id` 过滤做向量检索 → top 3、阈值过滤
 6. **知识检索**：沿用 `KbRetriever`，检索词使用预处理改写结果 `rewritten`；底层调 `QdrantKbStore` 做 dense + BM25 两路召回并本地 RRF 融合
 7. **先推引用事件**：`event: citations`，引用是结构化数据，作为独立事件先于正文，不混入 token 流
@@ -226,7 +226,7 @@
 | `AiChatResult` 首字段改名 | `common/api/AiChatResult` | `context` → `text`，波及 3 处调用点（`AiClassifyServiceImpl`、`AiSuggestServiceImpl`、`AiRagServiceImpl`），必须同一次提交改完 |
 | 新增 `AiScene.PREPROCESS` | `entity/enums/AiScene`、开发文档 12.1、数据库设计第 6 节、接口文档枚举与 9.14 场景取值 | 预处理共用独立计量与超时档，需同步三处枚举文档 |
 | 新增预处理超时配置 | `ai.timeout.preprocess`（4s） | 与 `AiProperties.Timeout` 同步新增字段 |
-| 7.3 / 7.7 补预处理短路口径 | 接口文档、开发文档 7.5 / 7.17 | 领域外/无意义固定拒答；事件类型不变 |
+| 7.3 / 7.7 补预处理短路口径 | 接口文档、开发文档 7.5 / 7.17 | 领域外/无意义跳过 RAG 检索，直接调主模型委婉拒答；事件类型不变 |
 | 新增预处理提示词 | `resources/prompts/preprocess.md` | 售后领域边界、改写约束、严格 JSON 输出 |
 | 新增流式与记忆配置 | `ai.stream.*`、`ai.memory.*` | 超时、召回条数、阈值、单用户上限 |
 
@@ -269,7 +269,7 @@
 - 租户隔离：租户 B 无法召回租户 A 的知识分块与长期记忆（两路都要验证）
 - 重复索引：同一文章重复索引不产生重复 point；按文章删除后 count 为 0
 - 对话模式：SSE 事件顺序为 `citations → delta* → done`；中断后已收内容保留
-- 预处理短路：对话模式 7.3 / 7.7 返回固定拒答且不检索、不写历史与记忆；预处理失败时按原文继续
+- 预处理短路：对话模式 7.3 / 7.7 不经过知识库检索与记忆召回，直接调用主模型委婉拒答或回答对话内容，只写 Redis 短期会话轮次、不写 MySQL 历史与长期记忆；预处理失败时按原文继续
 - 预处理计量：预处理调用写入 `llm_call` 且 `scene=PREPROCESS`、`tenant_id` 正确
 - 长期记忆：第一次会话提问 → 第二次全新会话用「上次那个」指代 → 召回命中；清空后召回为 0
 - 无命中不入库：`noAnswer = true` 的轮次不写 `ai_memory`
