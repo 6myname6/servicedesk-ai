@@ -90,6 +90,34 @@ class RagPromptLoaderTest {
     }
 
     /**
+     * 拒答场景 system 段来自 rag-refuse.md，明确禁止回答无关问题本身。
+     */
+    @Test
+    @DisplayName("拒答提示词：加载 rag-refuse.md 且禁止回答无关问题本身")
+    void shouldLoadRefusalSystemSection() {
+        String system = loader.refusalSystem();
+
+        assertThat(system).startsWith("你是企业售后服务知识助手");
+        assertThat(system).contains("严禁回答、解释、计算");
+        assertThat(system).contains("【历史对话】");
+        assertThat(system).doesNotContain("# SYSTEM");
+    }
+
+    /**
+     * 拒答场景 user 段只拼历史与当前问题，不含参考资料小节。
+     */
+    @Test
+    @DisplayName("拒答提示词：user 段只含历史与当前问题，不含参考资料")
+    void shouldBuildRefusalUserWithoutReferences() {
+        String user = loader.refusalUser(List.of("Q: 扫码枪连不上 MES 怎么排查？\nA: 知识库暂未收录"),
+                "我刚刚问了什么");
+
+        assertThat(user).contains("【历史对话】").contains("Q: 扫码枪连不上 MES 怎么排查？");
+        assertThat(user).endsWith("【当前问题】\n我刚刚问了什么");
+        assertThat(user).doesNotContain("【参考资料】");
+    }
+
+    /**
      * 造一条引用。
      *
      * @param title   文章标题

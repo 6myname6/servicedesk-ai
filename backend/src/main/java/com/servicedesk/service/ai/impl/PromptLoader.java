@@ -19,11 +19,12 @@ import com.servicedesk.entity.enums.AiScene;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 提示词装载器：按场景读取 {@code resources/prompts/{scene}.md}，并按段取用。
+ * 提示词装载器：按场景或提示词名读取 {@code resources/prompts/{name}.md}，并按段取用。
  *
  * <p>
  * 属于 AI 场景内部的支撑组件。场景名取 {@link AiScene} 的小写形式，
- * 新增场景只需加同名 md 文件，不再为每个场景写一个 Loader 类。
+ * 新增场景只需加同名 md 文件，不再为每个场景写一个 Loader 类；
+ * 同场景下的辅助提示词（如领域外拒答的 {@code rag-refuse.md}）按名称直接加载。
  * </p>
  *
  * <p>
@@ -55,8 +56,8 @@ public class PromptLoader {
     private static final Pattern SECTION_HEADING = Pattern.compile("^#{1,6}\\s*(SYSTEM|USER)$",
             Pattern.CASE_INSENSITIVE);
 
-    /** 场景 → 已解析的提示词；缺失即未加载 */
-    private final Map<AiScene, ParsedPrompt> cache = new ConcurrentHashMap<>();
+    /** 提示词名（小写）→ 已解析的提示词；缺失即未加载 */
+    private final Map<String, ParsedPrompt> cache = new ConcurrentHashMap<>();
 
     /**
      * 按场景与段取出提示词。
@@ -68,29 +69,43 @@ public class PromptLoader {
      */
     public String loadSection(AiScene scene, Section section) {
         Objects.requireNonNull(scene, "提示词场景不能为空");
+        return loadSection(scene.name(), section);
+    }
+
+    /**
+     * 按提示词名与段取出提示词，用于同场景下的辅助提示词（如 {@code rag-refuse}）。
+     *
+     * @param promptName 提示词名，对应 {@code resources/prompts/{name}.md}，忽略大小写
+     * @param section    段，SYSTEM 或 USER，不能为空
+     * @return 去掉首尾空白的段内容
+     * @throws BusinessException 文件缺失、内容为空或该段缺失时抛出 503
+     */
+    public String loadSection(String promptName, Section section) {
+        Objects.requireNonNull(promptName, "提示词名称不能为空");
         Objects.requireNonNull(section, "提示词段不能为空");
-        ParsedPrompt parsed = prompt(scene);
+        String normalized = promptName.toLowerCase(Locale.ROOT);
+        ParsedPrompt parsed = prompt(normalized);
         String content = section == Section.SYSTEM ? parsed.system() : parsed.user();
         if (content == null || content.isBlank()) {
-            log.error("提示词段缺失，scene={},section={}", scene, section);
+            log.error("提示词段缺失，prompt={},section={}", normalized, section);
             throw new BusinessException(503, "AI服务暂不可用，请稍后重试");
         }
         return content;
     }
 
     /**
-     * 取场景的解析结果，未加载时读文件并解析。
+     * 取提示词的解析结果，未加载时读文件并解析。
      *
-     * @param scene 场景枚举
+     * @param promptName 已转小写的提示词名
      * @return 解析后的提示词
      */
-    private ParsedPrompt prompt(AiScene scene) {
-        ParsedPrompt cached = cache.get(scene);
+    private ParsedPrompt prompt(String promptName) {
+        ParsedPrompt cached = cache.get(promptName);
         if (cached != null) {
             return cached;
         }
-        ParsedPrompt loaded = parse(read(scene));
-        ParsedPrompt previous = cache.putIfAbsent(scene, loaded);
+        ParsedPrompt loaded = parse(read(promptName));
+        ParsedPrompt previous = cache.putIfAbsent(promptName, loaded);
         return previous == null ? loaded : previous;
     }
 
@@ -102,22 +117,22 @@ public class PromptLoader {
      * 对前端而言结果同样是「AI 不可用」，不需要暴露内部路径。
      * </p>
      *
-     * @param scene 场景枚举
+     * @param promptName 已转小写的提示词名
      * @return 去掉首尾空白的原文
      * @throws BusinessException 读取失败或内容为空时抛出 503
      */
-    private String read(AiScene scene) {
-        String path = PROMPT_DIR + scene.name().toLowerCase(Locale.ROOT) + PROMPT_SUFFIX;
+    private String read(String promptName) {
+        String path = PROMPT_DIR + promptName + PROMPT_SUFFIX;
         ClassPathResource resource = new ClassPathResource(path);
         try (InputStream in = resource.getInputStream()) {
             String content = new String(in.readAllBytes(), StandardCharsets.UTF_8).trim();
             if (content.isEmpty()) {
-                log.error("提示词为空，scene={},path={}", scene, path);
+                log.error("提示词为空，prompt={},path={}", promptName, path);
                 throw new BusinessException(503, "AI服务暂不可用，请稍后重试");
             }
             return content;
         } catch (IOException e) {
-            log.error("提示词加载失败，scene={},path={}", scene, path, e);
+            log.error("提示词加载失败，prompt={},path={}", promptName, path, e);
             throw new BusinessException(503, "AI服务暂不可用，请稍后重试");
         }
     }

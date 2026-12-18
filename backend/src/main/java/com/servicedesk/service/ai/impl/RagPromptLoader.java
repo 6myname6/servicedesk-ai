@@ -41,6 +41,9 @@ public class RagPromptLoader {
     /** 当前问题小节标题，放在最后，让模型先读资料再看问题 */
     private static final String QUESTION_HEADER = "【当前问题】";
 
+    /** 领域外/无检索意义时的专用拒答提示词名 */
+    private static final String REFUSAL_PROMPT = "rag-refuse";
+
     /** 提示词装载器，只负责读文件 */
     private final PromptLoader promptLoader;
 
@@ -51,6 +54,40 @@ public class RagPromptLoader {
      */
     public String system() {
         return promptLoader.loadSection(AiScene.RAG, Section.SYSTEM);
+    }
+
+    /**
+     * 取领域外/无检索意义场景的 system 段（{@code prompts/rag-refuse.md}）。
+     *
+     * <p>
+     * 该提示词只允许主模型生成委婉拒答或依据历史回答对话内容，严禁回答无关问题本身；
+     * 用于预处理判定 {@code relevant=false} 的直答路径，避免主模型把算术题、天气等直接答出来。
+     * </p>
+     *
+     * @return 拒答场景的系统提示词
+     */
+    public String refusalSystem() {
+        return promptLoader.loadSection(REFUSAL_PROMPT, Section.SYSTEM);
+    }
+
+    /**
+     * 拼领域外拒答场景的 user 段：历史对话（可选）+ 当前问题，不含参考资料小节。
+     *
+     * @param rounds   历史轮次，按时间正序，可为空
+     * @param question 当前问题
+     * @return 拒答场景的用户提示词
+     */
+    public String refusalUser(List<String> rounds, String question) {
+        StringBuilder builder = new StringBuilder();
+        if (!rounds.isEmpty()) {
+            builder.append(HISTORY_HEADER).append('\n');
+            for (String round : rounds) {
+                builder.append(round).append('\n');
+            }
+            builder.append('\n');
+        }
+        builder.append(QUESTION_HEADER).append('\n').append(nullToEmpty(question));
+        return builder.toString().strip();
     }
 
     /**
