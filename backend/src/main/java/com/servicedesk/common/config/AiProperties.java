@@ -26,6 +26,7 @@ import java.time.Duration;
  * @param stream    对话模式流式问答参数
  * @param timeout   各业务场景的调用超时，实际拦截在调用层，不依赖模型自带的读超时
  * @param classify  分类场景参数
+ * @param agent     Agent 工作模式编排限制与确认令牌参数
  */
 @ConfigurationProperties(prefix = "ai")
 public record AiProperties(
@@ -36,7 +37,8 @@ public record AiProperties(
     Memory memory,
     Stream stream,
     Timeout timeout,
-    Classify classify) {
+    Classify classify,
+    Agent agent) {
 
   /**
    * 文本模型配置。
@@ -133,7 +135,7 @@ public record AiProperties(
    * @param classify   分类 60s
    * @param suggest    知识推荐 60s
    * @param rag        知识库问答 60s
-   * @param agentStep  Agent 单步 60s
+   * @param agentStep  Agent 单步 20s
    * @param preprocess 问题预处理 4s（fail-open）
    */
   public record Timeout(Duration classify, Duration suggest, Duration rag, Duration agentStep,
@@ -146,6 +148,36 @@ public record AiProperties(
    * @param confidenceThreshold 置信度阈值，低于该值返回 {@code needReview=true}，默认 0.65
    */
   public record Classify(double confidenceThreshold) {
+  }
+
+  /**
+   * Agent 工作模式编排限制与确认令牌参数，对应 {@code application.yml} 的 {@code ai.agent}。
+   *
+   * <p>
+   * 所有硬限制集中配置，不散落在编排类常量里：调整阈值只改配置，不动代码；
+   * 单步超时仍由 {@link Timeout#agentStep()} 控制。
+   * </p>
+   *
+   * @param maxSteps               单次运行最多步数，默认 5，LLM 与 TOOL 步骤均计入
+   * @param wallClock              单次运行从受理起的墙钟上限，默认 60s
+   * @param maxTokens              单次运行累计 token 上限，默认 12000
+   * @param consecutiveFailureLimit 连续失败步骤达到该值立即终止，默认 2
+   * @param dailyTokenLimit        单用户自然日 token 消耗配额，默认 200000
+   * @param confirmTtl             写操作确认令牌有效期，默认 5m
+   * @param maxGoalLength          目标描述最大长度，默认 2000
+   * @param toolResultMaxLength    工具结果回填模型前的摘要长度上限，默认 800
+   * @param maxToolTopK            知识检索工具允许的最大 topK，默认 10
+   */
+  public record Agent(
+      int maxSteps,
+      Duration wallClock,
+      int maxTokens,
+      int consecutiveFailureLimit,
+      int dailyTokenLimit,
+      Duration confirmTtl,
+      int maxGoalLength,
+      int toolResultMaxLength,
+      int maxToolTopK) {
   }
 
   /**

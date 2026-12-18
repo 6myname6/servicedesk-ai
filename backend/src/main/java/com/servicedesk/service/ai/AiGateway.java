@@ -2,9 +2,12 @@ package com.servicedesk.service.ai;
 
 import java.util.List;
 
+import com.servicedesk.common.api.AiAgentMessage;
 import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiChatResult;
 import com.servicedesk.common.api.AiEmbeddingResult;
+import com.servicedesk.common.api.AiToolChatResult;
+import com.servicedesk.common.api.AiToolSpec;
 
 /**
  * AI 网关：业务侧唯一接触模型的入口。
@@ -50,6 +53,26 @@ public interface AiGateway {
      */
     AiChatResult chatWithImages(AiCallContext context, String systemPrompt,
             String userPrompt, List<String> imageUrls);
+
+    /**
+     * 带工具定义的文本对话：Agent 工作模式单步编排使用。
+     *
+     * <p>
+     * 与 {@link #chat(AiCallContext, String, String)} 共用同一文本模型、超时分档与
+     * {@code llm_call} 计量口径，区别仅在于请求携带工具定义与多轮消息、响应额外返回模型请求的工具调用。
+     * 工具定义与消息均通过自有契约对象传入，不把底层模型 SDK 类型暴露给业务层。
+     * </p>
+     *
+     * @param context      调用上下文，scene 应为 {@code AGENT}，决定 20s 单步超时与计量归属
+     * @param systemPrompt 系统提示词，承载角色与工具选择纪律；为空时不追加 system 消息
+     * @param messages     多轮消息（用户目标、历史 assistant 工具调用、工具结果），不能为空
+     * @param tools        暴露给模型的工具定义列表，为空时不携带工具
+     * @return 模型正文、工具调用请求、结束原因与计量信息
+     * @throws com.servicedesk.common.exception.BusinessException 未配置、超时或上游异常 503；
+     *                                                            消息为空 400
+     */
+    AiToolChatResult chatWithTools(AiCallContext context, String systemPrompt, List<AiAgentMessage> messages,
+            List<AiToolSpec> tools);
 
     /**
      * 流式文本对话：对话模式流式问答（接口 7.7）使用。

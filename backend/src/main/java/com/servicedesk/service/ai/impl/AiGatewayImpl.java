@@ -17,21 +17,32 @@ import java.util.function.Supplier;
 
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.servicedesk.common.api.AiAgentMessage;
 import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiChatResult;
 import com.servicedesk.common.api.AiEmbeddingResult;
+import com.servicedesk.common.api.AiToolCall;
+import com.servicedesk.common.api.AiToolChatResult;
+import com.servicedesk.common.api.AiToolSpec;
 import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.service.ai.AiGateway;
 
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
+import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.Content;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.TextContent;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
@@ -93,6 +104,9 @@ public class AiGatewayImpl implements AiGateway {
 
     /** 视觉输入守卫：图片白名单与 HEAD 预检，不可用的图片按无图处理。 */
     private final ImageUrlGuard imageUrlGuard;
+
+    /** JSON 解析器：把工具参数 Schema 文本组装成模型 SDK 的工具定义。 */
+    private final ObjectMapper objectMapper;
 
     /**
      * 文本对话：分类、摘要、推荐、Agent 的单步都走这一个方法。
@@ -157,6 +171,44 @@ public class AiGatewayImpl implements AiGateway {
                 .messages(SystemMessage.from(systemPrompt), UserMessage.from(contents))
                 .build();
         return callChat(context, vision.model(), request);
+    }
+
+    /**
+     * 带工具定义的文本对话：Agent 工作模式单步编排使用。
+     *
+     * <p>
+     * 与同步 {@link #chat(AiCallContext, String, String)} 共用文本模型、AGENT 场景超时与
+     * {@code llm_call} 计量；把自有消息契约转换为模型 SDK 消息，把工具定义 JSON Schema
+     * 组装为 {@link ToolSpecification}，并把响应中的工具调用请求映射回自有契约。
+     * </p>
+     *
+     * @param context      调用上下文，scene 应为 {@code AGENT}
+     * @param systemPrompt 系统提示词，为空时不追加
+     * @param messages     多轮消息，不能为空
+     * @param tools        暴露给模型的工具定义，可为空
+     * @return 模型正文、工具调用请求与计量信息
+     */
+    @Override
+    public AiToolChatResult chatWithTools(AiCallContext context, String systemPrompt,
+            List<AiAgentMessage> messages, List<AiToolSpec> tools) {
+        if (!aiProperties.configured()) {
+            throw new BusinessException(503, "AI 服务未配置，请联系管理员");
+        }
+        if (messages == null || messages.isEmpty()) {
+            throw new BusinessException(400, "输入不能为空");
+        }
+        List<ChatMessage> chatMessages = new ArrayList<>(messages.size() + 1);
+        if (systemPrompt != null && !systemPrompt.isBlank()) {
+            chatMessages.add(SystemMessage.from(systemPrompt));
+        }
+        for (AiAgentMessage message : messages) {
+            chatMessages.add(toChatMessage(message));
+        }
+        ChatRequest.Builder requestBuilder = ChatRequest.builder().messages(chatMessages);
+        if (tools != null && !tools.isEmpty()) {
+            requestBuilder.toolSpecifications(tools.stream().map(this::toToolSpecification).toList());
+        }
+        return callToolChat(context, aiProperties.chat().model(), requestBuilder.build());
     }
 
     /**
@@ -341,6 +393,121 @@ public class AiGatewayImpl implements AiGateway {
         } catch (RuntimeException e) {
             llmCallRecorder.recordFailure(context, embedding.model(), elapsedMs(startTime), e.getMessage());
             log.error("AI向量化未知异常，traceId={}", context.traceId(), e);
+            throw new BusinessException(503, "AI 服务暂时不可用，请稍后重试");
+        }
+    }
+
+    /**
+     * 把自有消息契约转换为模型 SDK 消息。
+     *
+     * <p>
+     * 角色映射与字段约定见 {@link AiAgentMessage}：SYSTEM / USER 只取正文；
+     * ASSISTANT 把工具调用列表映射为 {@link ToolExecutionRequest}；TOOL 需要调用 ID 与工具名，
+     * 用于把结果与模型请求配对。
+     * </p>
+     *
+     * @param message 自有消息契约，不能为空
+     * @return 模型 SDK 消息
+     */
+    private ChatMessage toChatMessage(AiAgentMessage message) {
+        String text = message.text() == null ? "" : message.text();
+        return switch (message.role()) {
+            case SYSTEM -> SystemMessage.from(text);
+            case USER -> UserMessage.from(text);
+            case ASSISTANT -> AiMessage.from(text, toToolExecutionRequests(message.toolCalls()));
+            case TOOL -> ToolExecutionResultMessage.from(message.toolCallId(), message.toolName(), text);
+        };
+    }
+
+    /**
+     * 把自有工具调用列表转换为模型 SDK 的工具执行请求。
+     *
+     * @param toolCalls 工具调用列表，可为空
+     * @return SDK 工具执行请求列表；无调用时为空列表
+     */
+    private List<ToolExecutionRequest> toToolExecutionRequests(List<AiToolCall> toolCalls) {
+        if (toolCalls == null || toolCalls.isEmpty()) {
+            return List.of();
+        }
+        return toolCalls.stream()
+                .map(call -> ToolExecutionRequest.builder()
+                        .id(call.id())
+                        .name(call.name())
+                        .arguments(call.arguments() == null || call.arguments().isBlank() ? "{}" : call.arguments())
+                        .build())
+                .toList();
+    }
+
+    /**
+     * 把自有工具定义转换为模型 SDK 的工具定义。
+     *
+     * <p>
+     * 模型 SDK 的 JSON 入口要求完整的 {@code {name, description, parameters}} 对象；
+     * 参数 Schema 为空时按无参对象 {@code {"type":"object","properties":{}}} 处理，
+     * 解析失败属于配置或契约错误，按 AI 不可用返回 503，不把内部细节暴露给用户。
+     * </p>
+     *
+     * @param spec 工具定义，不能为空
+     * @return 模型 SDK 工具定义
+     */
+    private ToolSpecification toToolSpecification(AiToolSpec spec) {
+        ObjectNode root = objectMapper.createObjectNode();
+        root.put("name", spec.name());
+        root.put("description", spec.description());
+        try {
+            if (spec.parametersSchema() == null || spec.parametersSchema().isBlank()) {
+                ObjectNode parameters = objectMapper.createObjectNode();
+                parameters.put("type", "object");
+                parameters.set("properties", objectMapper.createObjectNode());
+                root.set("parameters", parameters);
+            } else {
+                root.set("parameters", objectMapper.readTree(spec.parametersSchema()));
+            }
+            return ToolSpecification.fromJson(objectMapper.writeValueAsString(root));
+        } catch (JsonProcessingException e) {
+            log.error("工具参数Schema解析失败，toolName={}", spec.name(), e);
+            throw new BusinessException(503, "AI 服务暂时不可用，请稍后重试");
+        }
+    }
+
+    /**
+     * 执行一次带工具的模型对话并落计量。
+     *
+     * <p>
+     * 计量、超时与失败映射口径与 {@link #callChat} 一致；区别是把响应中的工具调用请求
+     * 映射回自有契约，供编排层做 Schema 校验与派发。
+     * </p>
+     *
+     * @param context 调用上下文
+     * @param model   本次使用的模型名，仅用于失败记录
+     * @param request 已组装好的请求
+     * @return 带工具调用信息的对话结果
+     */
+    private AiToolChatResult callToolChat(AiCallContext context, String model, ChatRequest request) {
+        long startTime = System.nanoTime();
+        try {
+            ChatResponse response = invoke(context, () -> chatModel.chat(request));
+            long latencyMs = elapsedMs(startTime);
+            TokenUsage usage = response.tokenUsage();
+            // 供应商可能不返回 usage，计数为空时按 0 计，避免拆箱 NPE
+            int promptTokens = usage == null || usage.inputTokenCount() == null ? 0 : usage.inputTokenCount();
+            int completionTokens = usage == null || usage.outputTokenCount() == null ? 0 : usage.outputTokenCount();
+            llmCallRecorder.recordSuccess(context, response.modelName(), promptTokens, completionTokens, latencyMs);
+            AiMessage aiMessage = response.aiMessage();
+            String text = aiMessage == null ? null : aiMessage.text();
+            List<AiToolCall> toolCalls = aiMessage == null || aiMessage.toolExecutionRequests() == null ? List.of()
+                    : aiMessage.toolExecutionRequests().stream()
+                            .map(item -> new AiToolCall(item.id(), item.name(), item.arguments()))
+                            .toList();
+            String finishReason = response.finishReason() == null ? null : response.finishReason().name();
+            return new AiToolChatResult(text, toolCalls, finishReason, response.modelName(),
+                    promptTokens, completionTokens, latencyMs, context.traceId());
+        } catch (BusinessException e) {
+            llmCallRecorder.recordFailure(context, model, elapsedMs(startTime), e.getMessage());
+            throw e;
+        } catch (RuntimeException e) {
+            llmCallRecorder.recordFailure(context, model, elapsedMs(startTime), e.getMessage());
+            log.error("AI带工具调用未知异常 traceId={}, scene={}", context.traceId(), context.scene(), e);
             throw new BusinessException(503, "AI 服务暂时不可用，请稍后重试");
         }
     }

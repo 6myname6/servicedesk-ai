@@ -414,7 +414,9 @@ class AiRagStreamServiceImplTest {
                 new AiProperties.Stream(Duration.ofSeconds(70)),
                 new AiProperties.Timeout(Duration.ofSeconds(60), Duration.ofSeconds(60), Duration.ofSeconds(60),
                         Duration.ofSeconds(60), Duration.ofSeconds(4)),
-                new AiProperties.Classify(0.65));
+                new AiProperties.Classify(0.65),
+                new AiProperties.Agent(5, Duration.ofSeconds(60), 12000, 2, 200000,
+                        Duration.ofMinutes(5), 2000, 800, 10));
     }
 
     /**

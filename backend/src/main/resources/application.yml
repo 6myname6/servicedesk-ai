@@ -160,7 +160,8 @@ ai:
     classify: 60s
     suggest: 60s
     rag: 60s
-    agent-step: 60s
+    # Agent 单步 20s：与工作模式单步超时口径一致，超时由 AgentRunner 记为步骤失败
+    agent-step: 20s
     # 问题预处理（领域门控 + 书面化改写）4 秒：非流式完整返回，留足模型生成余量；超时由业务层 fail-open 按原文放行
     preprocess: 4s
   classify:
@@ -180,6 +181,25 @@ ai:
   stream:
     # 对话模式 SSE 超时，前端等待上限与之对齐
     timeout: 70s
+  agent:
+    # 单次运行最多步数（LLM 与 TOOL 步骤均计入），超限终止并提示拆细
+    max-steps: 5
+    # 单次运行从受理起的墙钟上限，超限终止
+    wall-clock: 60s
+    # 单次运行累计 token 上限，超限终止并保留已产生步骤
+    max-tokens: 12000
+    # 连续失败步骤达到该值立即终止，不再继续消耗模型调用
+    consecutive-failure-limit: 2
+    # 单用户自然日 token 消耗配额，超出拒绝新的运行
+    daily-token-limit: 200000
+    # 写操作确认令牌有效期，一次性且绑定发起人与参数 hash
+    confirm-ttl: 5m
+    # 目标描述最大长度，超长直接返回 400 且不产生运行记录
+    max-goal-length: 2000
+    # 单个工具结果回填模型前的摘要长度上限，完整结构化数据走独立字段
+    tool-result-max-length: 800
+    # 知识检索工具允许的最大 topK，越界作为 observation 回传模型
+    max-tool-top-k: 10
 
 logging:
   level:

@@ -233,7 +233,7 @@ class AiRagPipelineIntegrationTest extends TenantTestSupport {
         try {
             AiGatewayImpl realGateway = new AiGatewayImpl(aiProperties, chatModel, mock(StreamingChatModel.class),
                     mock(EmbeddingModel.class), llmCallRecorder, callExecutor, streamScheduler,
-                    mock(ImageUrlGuard.class));
+                    mock(ImageUrlGuard.class), objectMapper);
             QueryPreprocessor preprocessor = new QueryPreprocessor(realGateway, new PromptLoader(), objectMapper);
 
             PreprocessResult result = preprocessor.preprocess("那个异响咋弄", List.of());

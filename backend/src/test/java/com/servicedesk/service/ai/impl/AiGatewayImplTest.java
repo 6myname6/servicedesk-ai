@@ -15,19 +15,26 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.servicedesk.common.api.AiAgentMessage;
 import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiChatResult;
+import com.servicedesk.common.api.AiToolCall;
+import com.servicedesk.common.api.AiToolChatResult;
+import com.servicedesk.common.api.AiToolSpec;
 import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.exception.BusinessException;
 import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.service.ai.AiGateway.StreamCallbacks;
 
+import dev.langchain4j.agent.tool.ToolExecutionRequest;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.data.message.TextContent;
+import dev.langchain4j.data.message.ToolExecutionResultMessage;
 import dev.langchain4j.data.message.UserMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.chat.StreamingChatModel;
@@ -38,6 +45,7 @@ import dev.langchain4j.model.chat.response.PartialResponseContext;
 import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
 import dev.langchain4j.model.chat.response.StreamingHandle;
 import dev.langchain4j.model.embedding.EmbeddingModel;
+import dev.langchain4j.model.output.FinishReason;
 import dev.langchain4j.model.output.TokenUsage;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -117,7 +125,7 @@ class AiGatewayImplTest {
         executor = Executors.newFixedThreadPool(2);
         streamScheduler = Executors.newSingleThreadScheduledExecutor();
         gateway = new AiGatewayImpl(properties("test-key"), chatModel, streamingChatModel, embeddingModel,
-                llmCallRecorder, executor, streamScheduler, imageUrlGuard);
+                llmCallRecorder, executor, streamScheduler, imageUrlGuard, new ObjectMapper());
         context = new AiCallContext(AiScene.CLASSIFY, 1L, TRACE_ID);
     }
 
@@ -139,7 +147,7 @@ class AiGatewayImplTest {
     void shouldRejectWhenKeyMissing() {
         AiGatewayImpl gatewayWithoutKey =
                 new AiGatewayImpl(properties(""), chatModel, streamingChatModel, embeddingModel, llmCallRecorder,
-                        executor, streamScheduler, imageUrlGuard);
+                        executor, streamScheduler, imageUrlGuard, new ObjectMapper());
 
         assertThatThrownBy(() -> gatewayWithoutKey.chat(context, "你是工单分类助手", "空压机运行异响"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
@@ -243,7 +251,7 @@ class AiGatewayImplTest {
     void shouldTimeoutByRagLimit() {
         AiGatewayImpl ragGateway = new AiGatewayImpl(properties("test-key", Duration.ofMillis(100)),
                 chatModel, streamingChatModel, embeddingModel, llmCallRecorder, executor, streamScheduler,
-                imageUrlGuard);
+                imageUrlGuard, new ObjectMapper());
         AiCallContext ragContext = new AiCallContext(AiScene.RAG, 1L, "trace-rag-001");
         when(chatModel.chat(any(ChatRequest.class))).thenAnswer(invocation -> {
             Thread.sleep(2_000L);
@@ -284,7 +292,7 @@ class AiGatewayImplTest {
         closedExecutor.shutdown();
         AiGatewayImpl gatewayWithClosedExecutor =
                 new AiGatewayImpl(properties("test-key"), chatModel, streamingChatModel, embeddingModel,
-                        llmCallRecorder, closedExecutor, streamScheduler, imageUrlGuard);
+                        llmCallRecorder, closedExecutor, streamScheduler, imageUrlGuard, new ObjectMapper());
 
         assertThatThrownBy(() -> gatewayWithClosedExecutor.chat(context, "你是工单分类助手", "空压机运行异响"))
                 .isInstanceOfSatisfying(BusinessException.class, e -> {
@@ -370,7 +378,7 @@ class AiGatewayImplTest {
     @DisplayName("流式未配置 Key：同步返回 503")
     void shouldRejectStreamWhenKeyMissing() {
         AiGatewayImpl gatewayWithoutKey = new AiGatewayImpl(properties(""), chatModel, streamingChatModel,
-                embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard);
+                embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard, new ObjectMapper());
         StreamCallbacks callbacks = mock(StreamCallbacks.class);
 
         assertThatThrownBy(() -> gatewayWithoutKey.chatStream(context, "system", "问题", callbacks))
@@ -427,7 +435,7 @@ class AiGatewayImplTest {
     @DisplayName("流式超时：按场景档取消并回调 503")
     void shouldTimeoutStreamBySceneLimit() {
         AiGatewayImpl ragGateway = new AiGatewayImpl(properties("test-key", Duration.ofMillis(100)), chatModel,
-                streamingChatModel, embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard);
+                streamingChatModel, embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard, new ObjectMapper());
         StreamingHandle handle = mock(StreamingHandle.class);
         doAnswer(invocation -> {
             StreamingChatResponseHandler handler = invocation.getArgument(1);
@@ -477,6 +485,86 @@ class AiGatewayImplTest {
     }
 
     /**
+     * 带工具调用：消息与工具定义正确映射，模型返回的工具调用请求映射回自有契约并落计量。
+     */
+    @Test
+    @DisplayName("带工具调用：消息与工具定义透传，工具调用请求正确回传")
+    void shouldMapMessagesToolsAndToolCalls() {
+        ToolExecutionRequest request = ToolExecutionRequest.builder()
+                .id("call_1")
+                .name("get_device")
+                .arguments("{\"serialNo\":\"SN-2024-001\"}")
+                .build();
+        when(chatModel.chat(any(ChatRequest.class))).thenReturn(ChatResponse.builder()
+                .aiMessage(AiMessage.from("", List.of(request)))
+                .modelName("qwen-plus")
+                .tokenUsage(new TokenUsage(150, 30))
+                .finishReason(FinishReason.TOOL_EXECUTION)
+                .build());
+        AiCallContext agentContext = new AiCallContext(AiScene.AGENT, 1L, "agent:7001:1");
+        List<AiAgentMessage> messages = List.of(
+                AiAgentMessage.user("查一下 SN-2024-001 过保没"),
+                AiAgentMessage.assistant(null, List.of(new AiToolCall("call_0", "search_knowledge",
+                        "{\"query\":\"保修\"}"))),
+                AiAgentMessage.tool("call_0", "search_knowledge", "未找到相关手册"));
+        List<AiToolSpec> tools = List.of(new AiToolSpec("get_device", "按序列号查询设备",
+                "{\"type\":\"object\",\"properties\":{\"serialNo\":{\"type\":\"string\"}},"
+                        + "\"required\":[\"serialNo\"]}"));
+
+        AiToolChatResult result = gateway.chatWithTools(agentContext, "你是售后助手", messages, tools);
+
+        ArgumentCaptor<ChatRequest> captor = ArgumentCaptor.forClass(ChatRequest.class);
+        verify(chatModel).chat(captor.capture());
+        ChatRequest sent = captor.getValue();
+        assertThat(sent.messages()).hasSize(4);
+        assertThat(sent.messages().get(0)).isInstanceOf(SystemMessage.class);
+        assertThat(sent.messages().get(1)).isInstanceOf(UserMessage.class);
+        assertThat(sent.messages().get(2)).isInstanceOf(AiMessage.class);
+        assertThat(((AiMessage) sent.messages().get(2)).toolExecutionRequests()).hasSize(1);
+        assertThat(sent.messages().get(3)).isInstanceOf(ToolExecutionResultMessage.class);
+        assertThat(sent.toolSpecifications()).hasSize(1);
+        assertThat(sent.toolSpecifications().get(0).name()).isEqualTo("get_device");
+        assertThat(result.text()).isEmpty();
+        assertThat(result.toolCalls()).containsExactly(
+                new AiToolCall("call_1", "get_device", "{\"serialNo\":\"SN-2024-001\"}"));
+        assertThat(result.finishReason()).isEqualTo("TOOL_EXECUTION");
+        assertThat(result.promptTokens()).isEqualTo(150);
+        assertThat(result.completionTokens()).isEqualTo(30);
+        assertThat(result.traceId()).isEqualTo("agent:7001:1");
+        verify(llmCallRecorder).recordSuccess(agentContext, "qwen-plus", 150, 30, result.latencyMs());
+    }
+
+    /**
+     * 带工具调用：空消息是参数问题，返回 400 且不调用模型。
+     */
+    @Test
+    @DisplayName("带工具调用：空消息返回 400 且不调用模型")
+    void shouldRejectBlankToolMessages() {
+        assertThatThrownBy(() -> gateway.chatWithTools(context, "system", List.of(), List.of()))
+                .isInstanceOfSatisfying(BusinessException.class, e -> {
+                    assertThat(e.getCode()).isEqualTo(400);
+                    assertThat(e.getMessage()).contains("不能为空");
+                });
+        verifyNoInteractions(chatModel, llmCallRecorder);
+    }
+
+    /**
+     * 带工具调用：未配置 Key 时与普通对话一致返回 503，不调用模型。
+     */
+    @Test
+    @DisplayName("带工具调用：未配置 Key 返回 503")
+    void shouldRejectToolChatWhenKeyMissing() {
+        AiGatewayImpl gatewayWithoutKey = new AiGatewayImpl(properties(""), chatModel, streamingChatModel,
+                embeddingModel, llmCallRecorder, executor, streamScheduler, imageUrlGuard, new ObjectMapper());
+
+        assertThatThrownBy(() -> gatewayWithoutKey.chatWithTools(context, "system",
+                List.of(AiAgentMessage.user("查设备")), List.of()))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(503));
+        verifyNoInteractions(chatModel, llmCallRecorder);
+    }
+
+    /**
      * 构造一份 AI 配置，只关心 Key 与分类超时，其余取默认值。
      *
      * @param apiKey API Key，空串表示未配置
@@ -506,7 +594,9 @@ class AiGatewayImplTest {
                 new AiProperties.Stream(Duration.ofSeconds(70)),
                 new AiProperties.Timeout(CLASSIFY_TIMEOUT, Duration.ofSeconds(60), ragTimeout,
                         Duration.ofSeconds(60), Duration.ofSeconds(4)),
-                new AiProperties.Classify(0.65));
+                new AiProperties.Classify(0.65),
+                new AiProperties.Agent(5, Duration.ofSeconds(60), 12000, 2, 200000,
+                        Duration.ofMinutes(5), 2000, 800, 10));
     }
 
     /**
