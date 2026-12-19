@@ -130,11 +130,11 @@
 
 ### Implementation for User Story 4
 
-- [ ] T040 [P] [US4] 修改 `frontend/src/api/ai.js`：新增 `agentChat(payload)`（`POST /ai/agent/chat`，`timeout: 70000` 与整次墙钟对齐，`silent: true`）、`agentConfirm(payload)`（`POST /ai/agent/confirm`，`timeout: 70000`，`silent: true`）、`getAgentRun(runId)`（`GET /ai/runs/{runId}`，`silent: true`）；补 JSDoc 与入参/返回说明
-- [ ] T041 [US4] 新建 `frontend/src/components/AgentWorkPane.vue`：工作页签主体——输入框（≤2000 字、Enter 发送、Shift+Enter 换行）、发送后加载态与超过 5 秒的阶段提示、成功结果展示回答与引用（引用结构复用对话页签 A.14 展示口径）、失败展示可读原因与「重试」按钮（沿用原目标与参数，不重复追加用户气泡）、可展开查看运行步骤轨迹（调用 7.6 或使用当前结果步骤）；发送中禁止重复提交
-- [ ] T042 [US4] 新建 `frontend/src/components/AgentPendingActionCard.vue` 或在 `AgentWorkPane.vue` 内实现待确认卡片：展示工具名、影响说明（`summary`）与入参摘要；提供「确认」「取消」按钮；确认点击后进入加载态且不可重复点击；确认成功展示结果回答，取消失败/成功给出可读提示；凭证过期时提示已失效并给出重新发起入口
-- [ ] T043 [US4] 修改 `frontend/src/components/AgentDrawer.vue`：移除「工作模式尚未接入」占位与 `PrototypeBadge`，工作页签改为挂载 `AgentWorkPane`；抽屉打开时恢复最近一次工作运行（按当前用户持久化最近 `runId`、`pendingAction`、`confirmToken`，并调用 `getAgentRun` 刷新状态；待确认动作在有效期内仍可继续确认）；关闭抽屉不中止进行中的请求，完成后回填状态；两页签继续用 `v-show` 切换，保留各自输入内容、DOM 与滚动位置，切换不触发重复请求；对话页签既有行为不回退
-- [ ] T044 [US4] 前端构建与浏览器验证：运行 `cd frontend && npm run build` 确认构建通过；在浏览器验证工作页签只读提问与轨迹、写操作待确认卡片确认/取消、失败重试、两页签来回切换两次内容与滚动位置保留且无重复请求、关闭重开后恢复最近一次运行与待确认动作
+- [x] T040 [P] [US4] 修改 `frontend/src/api/ai.js`：新增 `agentChat(payload)`（`POST /ai/agent/chat`，`timeout: 70000` 与整次墙钟对齐，`silent: true`）、`agentConfirm(payload)`（`POST /ai/agent/confirm`，`timeout: 70000`，`silent: true`）、`getAgentRun(runId)`（`GET /ai/runs/{runId}`，`silent: true`）；补 JSDoc 与入参/返回说明
+- [x] T041 [US4] 新建 `frontend/src/components/AgentWorkPane.vue`：工作页签主体——输入框（≤2000 字、Enter 发送、Shift+Enter 换行）、发送后加载态与超过 5 秒的阶段提示、成功结果展示回答与引用（引用结构复用对话页签 A.14 展示口径）、失败展示可读原因与「重试」按钮（沿用原目标与参数，不重复追加用户气泡）、可展开查看运行步骤轨迹（调用 7.6 或使用当前结果步骤）；发送中禁止重复提交
+- [x] T042 [US4] 新建 `frontend/src/components/AgentPendingActionCard.vue` 或在 `AgentWorkPane.vue` 内实现待确认卡片：展示工具名、影响说明（`summary`）与入参摘要；提供「确认」「取消」按钮；确认点击后进入加载态且不可重复点击；确认成功展示结果回答，取消失败/成功给出可读提示；凭证过期时提示已失效并给出重新发起入口
+- [x] T043 [US4] 修改 `frontend/src/components/AgentDrawer.vue`：移除「工作模式尚未接入」占位与 `PrototypeBadge`，工作页签改为挂载 `AgentWorkPane`；抽屉打开时恢复最近一次工作运行（按当前用户持久化最近 `runId`、`pendingAction`、`confirmToken`，并调用 `getAgentRun` 刷新状态；待确认动作在有效期内仍可继续确认）；关闭抽屉不中止进行中的请求，完成后回填状态；两页签继续用 `v-show` 切换，保留各自输入内容、DOM 与滚动位置，切换不触发重复请求；对话页签既有行为不回退
+- [x] T044 [US4] 前端构建与浏览器验证：运行 `cd frontend && npm run build` 确认构建通过；在浏览器验证工作页签只读提问与轨迹、写操作待确认卡片确认/取消、失败重试、两页签来回切换两次内容与滚动位置保留且无重复请求、关闭重开后恢复最近一次运行与待确认动作
 
 **Checkpoint**: 工作页签在抽屉内可用，两页签状态隔离与恢复行为符合 FR-001 / FR-029 ~ FR-031。
 
@@ -144,10 +144,10 @@
 
 **Purpose**: 文档一致性、跨切面回归与全量验证。
 
-- [ ] T045 核对并同步契约文档：`backend/src/main/resources/docs/接口文档.md`（7.4 / 7.5 / 7.6、附录 A.16、A.19）、`开发文档.md`（7.5、7.19、12.1 枚举字典）、`数据库设计.md`（4.11 / 4.12 与 V17 新列）；确保字段名、枚举值、错误码、短路口径与实现一致；如发现文档与实现不一致，先按「现状 → 问题 → 建议 → 影响面 → 备选」提议，确认后再改文档与代码
-- [ ] T046 [P] 补充跨切面回归测试：新建 `backend/src/test/java/com/servicedesk/service/ai/agent/AgentSecurityAndTenantTest.java`（跨租户工具调用与运行记录隔离、日志不含完整 prompt/回答/token 原文/手机号、模型非法 JSON 与编造工具名不 500、身份参数伪造无效、Redis 不可用 fail-closed 503）
-- [ ] T047 代码审查与清理：检查 `backend/src/main/java/com/servicedesk/service/ai/agent/`、`backend/src/main/java/com/servicedesk/service/ai/impl/AgentServiceImpl.java`、`backend/src/main/java/com/servicedesk/service/ai/impl/AgentRunRecorder.java` 与 `frontend/src/components/AgentWorkPane.vue`、`frontend/src/components/AgentDrawer.vue` 中新增类/方法/枚举/字段注释齐全、命名符合规范（无 `Helper`/`Util`/`Manager`/`Processor`、动词口径统一）、单类超 500 行或依赖超 7 个时按职责拆分、无 `System.out`、无无参 `LocalDate.now()` / `LocalDateTime.now()`、无直接返回实体、未擅自改动既有契约或删改测试
-- [ ] T048 全量验证：运行 `cd backend && mvn -q -DskipTests compile`、`cd backend && mvn test` 与 `cd frontend && npm run build`，确认全部通过并贴出命令输出；确认未执行 `git commit` / `push`
+- [x] T045 核对并同步契约文档：`backend/src/main/resources/docs/接口文档.md`（7.4 / 7.5 / 7.6、附录 A.16、A.19）、`开发文档.md`（7.5、7.19、12.1 枚举字典）、`数据库设计.md`（4.11 / 4.12 与 V17 新列）；确保字段名、枚举值、错误码、短路口径与实现一致；如发现文档与实现不一致，先按「现状 → 问题 → 建议 → 影响面 → 备选」提议，确认后再改文档与代码
+- [x] T046 [P] 补充跨切面回归测试：新建 `backend/src/test/java/com/servicedesk/service/ai/agent/AgentSecurityAndTenantTest.java`（跨租户工具调用与运行记录隔离、日志不含完整 prompt/回答/token 原文/手机号、模型非法 JSON 与编造工具名不 500、身份参数伪造无效、Redis 不可用 fail-closed 503）
+- [x] T047 代码审查与清理：检查 `backend/src/main/java/com/servicedesk/service/ai/agent/`、`backend/src/main/java/com/servicedesk/service/ai/impl/AgentServiceImpl.java`、`backend/src/main/java/com/servicedesk/service/ai/impl/AgentRunRecorder.java` 与 `frontend/src/components/AgentWorkPane.vue`、`frontend/src/components/AgentDrawer.vue` 中新增类/方法/枚举/字段注释齐全、命名符合规范（无 `Helper`/`Util`/`Manager`/`Processor`、动词口径统一）、单类超 500 行或依赖超 7 个时按职责拆分、无 `System.out`、无无参 `LocalDate.now()` / `LocalDateTime.now()`、无直接返回实体、未擅自改动既有契约或删改测试
+- [x] T048 全量验证：运行 `cd backend && mvn -q -DskipTests compile`、`cd backend && mvn test` 与 `cd frontend && npm run build`，确认全部通过并贴出命令输出；确认未执行 `git commit` / `push`
 
 ---
 
