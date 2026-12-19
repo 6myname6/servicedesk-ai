@@ -4,9 +4,10 @@ import com.servicedesk.dto.request.ai.AgentChatRequest;
 import com.servicedesk.dto.request.ai.AgentConfirmRequest;
 import com.servicedesk.vo.AgentChatVO;
 import com.servicedesk.vo.AgentConfirmVO;
+import com.servicedesk.vo.AgentRunVO;
 
 /**
- * Agent 工作模式业务接口（AI-03，接口 7.4 / 7.5）。
+ * Agent 工作模式业务接口（AI-03，接口 7.4 / 7.5 / 7.6）。
  *
  * <p>
  * 属于业务接口层。工作模式每次运行相互独立，不做跨轮记忆，响应为非流式结构化结果；
@@ -49,4 +50,19 @@ public interface AgentService {
      *                                                             重复/并发/过期/篡改 409、Redis 不可用 503
      */
     AgentConfirmVO confirm(AgentConfirmRequest request);
+
+    /**
+     * 查询一次工作模式运行的轨迹详情（接口 7.6）。
+     *
+     * <p>
+     * 仅运行发起人与 {@code ADMIN} 可查看；运行不存在、跨租户、非管理员查询他人运行
+     * 统一返回同一「运行不存在」404，不泄露运行存在性。步骤按 {@code step_no} 正序装配；
+     * 领域外短路产生的 0 步记录同样可查询，{@code steps} 为空数组、引用为空数组。
+     * </p>
+     *
+     * @param runId 运行 ID
+     * @return 运行详情，含目标、状态、步数、token 总量、耗时、回答、引用与步骤明细
+     * @throws com.servicedesk.common.exception.BusinessException 未登录 401、运行不存在或无权查看 404
+     */
+    AgentRunVO getRun(Long runId);
 }

@@ -1,9 +1,12 @@
 package com.servicedesk.service.ai.impl;
 
+import java.util.List;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.servicedesk.common.context.UserContext;
 import com.servicedesk.common.tenant.TenantContext;
@@ -165,6 +168,25 @@ public class AgentRunRecorder {
             return null;
         }
         return agentRunMapper.selectById(runId);
+    }
+
+    /**
+     * 按运行 ID 正序查询步骤明细，租户条件由持久层租户拦截器注入。
+     *
+     * <p>
+     * 供轨迹回放（接口 7.6）装配使用，step_no 唯一标识同一运行内的步骤顺序。
+     * </p>
+     *
+     * @param runId 运行 ID，可为 null
+     * @return 按 {@code step_no} 正序排列的步骤列表；runId 为空时返回空列表
+     */
+    public List<AgentStep> listSteps(Long runId) {
+        if (runId == null) {
+            return List.of();
+        }
+        return agentStepMapper.selectList(new LambdaQueryWrapper<AgentStep>()
+                .eq(AgentStep::getRunId, runId)
+                .orderByAsc(AgentStep::getStepNo));
     }
 
     /**

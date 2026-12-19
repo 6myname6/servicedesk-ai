@@ -1,11 +1,16 @@
 package com.servicedesk.service.ai.impl;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.servicedesk.common.config.AiProperties;
 import com.servicedesk.common.context.LoginUser;
 import com.servicedesk.common.context.UserContext;
@@ -14,9 +19,11 @@ import com.servicedesk.common.tenant.TenantContext;
 import com.servicedesk.dto.request.ai.AgentChatRequest;
 import com.servicedesk.dto.request.ai.AgentConfirmRequest;
 import com.servicedesk.entity.AgentRun;
+import com.servicedesk.entity.AgentStep;
 import com.servicedesk.entity.enums.AgentRunStatus;
 import com.servicedesk.entity.enums.AgentStepStatus;
 import com.servicedesk.entity.enums.AgentStepType;
+import com.servicedesk.entity.enums.Role;
 import com.servicedesk.service.ai.AgentService;
 import com.servicedesk.service.ai.agent.AgentConcurrencyGuard;
 import com.servicedesk.service.ai.agent.AgentConfirmTokenStore;
@@ -30,12 +37,15 @@ import com.servicedesk.service.support.QueryPreprocessor;
 import com.servicedesk.service.support.QueryPreprocessor.PreprocessResult;
 import com.servicedesk.vo.AgentChatVO;
 import com.servicedesk.vo.AgentConfirmVO;
+import com.servicedesk.vo.AgentRunVO;
+import com.servicedesk.vo.AgentStepVO;
+import com.servicedesk.vo.CitationVO;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Agent 工作模式服务实现（AI-03，接口 7.4 / 7.5，只读直执 + 写操作确认）。
+ * Agent 工作模式服务实现（AI-03，接口 7.4 / 7.5 / 7.6，只读直执 + 写操作确认 + 轨迹查询）。
  *
  * <p>
  * 属于业务实现层，只做准入、闸门、确认流转与落库编排：并发锁交给 {@link AgentConcurrencyGuard}，
@@ -100,6 +110,9 @@ public class AgentServiceImpl implements AgentService {
 
     /** AI 配置，提供目标长度上限 */
     private final AiProperties aiProperties;
+
+    /** JSON 序列化器，用于解析运行引用与步骤入参的落库 JSON 文本 */
+    private final ObjectMapper objectMapper;
 
     @Override
     public AgentChatVO chat(AgentChatRequest request) {
@@ -227,6 +240,109 @@ public class AgentServiceImpl implements AgentService {
         log.info("Agent待确认操作执行完成，runId={}，tool={}，status={}，stepNo={}，latencyMs={}", run.getId(),
                 record.toolName(), finalStatus, stepNo, toolLatency);
         return AgentConfirmVO.builder().runId(run.getId()).status(finalStatus.name()).answer(answer).build();
+    }
+
+    @Override
+    public AgentRunVO getRun(Long runId) {
+        LoginUser operator = UserContext.getRequired();
+        AgentRun run = agentRunRecorder.findRun(runId);
+        boolean admin = Role.ADMIN.name().equals(operator.role());
+        if (run == null || (!admin && !Objects.equals(run.getUserId(), operator.id()))) {
+            // 不存在、跨租户、非管理员查他人运行统一 404，不泄露运行存在性
+            throw new BusinessException(404, "运行不存在");
+        }
+        List<AgentStep> steps = agentRunRecorder.listSteps(run.getId());
+        List<AgentStepVO> stepVOs = new ArrayList<>(steps.size());
+        for (AgentStep step : steps) {
+            stepVOs.add(toStepVO(step));
+        }
+        return AgentRunVO.builder()
+                .runId(run.getId())
+                .goal(run.getGoal())
+                .status(run.getStatus())
+                .stepCount(run.getStepCount() == null ? 0 : run.getStepCount())
+                .totalTokens(run.getTotalTokens() == null ? 0 : run.getTotalTokens())
+                .latencyMs(run.getLatencyMs() == null ? 0 : run.getLatencyMs())
+                .answer(run.getAnswer())
+                .citations(parseCitations(run.getCitations()))
+                .steps(stepVOs)
+                .build();
+    }
+
+    /**
+     * 把步骤实体装配为步骤视图：入参 JSON 解析为对象，其余字段原样透出。
+     *
+     * @param step 步骤实体，不会为 null
+     * @return 步骤视图
+     */
+    private AgentStepVO toStepVO(AgentStep step) {
+        return AgentStepVO.builder()
+                .stepNo(step.getStepNo())
+                .type(step.getType())
+                .toolName(step.getToolName())
+                .arguments(parseArguments(step.getArguments()))
+                .resultSummary(step.getResultSummary())
+                .status(step.getStatus())
+                .latencyMs(step.getLatencyMs())
+                .build();
+    }
+
+    /**
+     * 解析引用列表 JSON 文本，空值、非数组或解析失败按空列表返回。
+     *
+     * <p>
+     * 逐字段用 JSON 节点构造 {@link CitationVO}，不依赖响应对象的反序列化构造器，
+     * 避免解析行为随 VO 注解变化而失效。
+     * </p>
+     *
+     * @param json 引用列表 JSON 文本，可为 null
+     * @return 引用列表，不会为 null
+     */
+    private List<CitationVO> parseCitations(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root == null || !root.isArray()) {
+                return List.of();
+            }
+            List<CitationVO> citations = new ArrayList<>(root.size());
+            for (JsonNode node : root) {
+                citations.add(CitationVO.builder()
+                        .articleId(node.hasNonNull("articleId") ? node.get("articleId").asLong() : null)
+                        .title(node.hasNonNull("title") ? node.get("title").asText() : null)
+                        .chunkId(node.hasNonNull("chunkId") ? node.get("chunkId").asText() : null)
+                        .heading(node.hasNonNull("heading") ? node.get("heading").asText() : null)
+                        .snippet(node.hasNonNull("snippet") ? node.get("snippet").asText() : null)
+                        .score(node.hasNonNull("score") ? node.get("score").asDouble() : null)
+                        .build());
+            }
+            return citations;
+        } catch (Exception e) {
+            log.warn("agent_run引用JSON解析失败，按空列表返回，error={}", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    /**
+     * 解析工具入参 JSON 文本为对象，空值、非对象或解析失败按空对象返回。
+     *
+     * @param json 入参 JSON 文本，可为 null
+     * @return 入参对象，不会为 null
+     */
+    private Map<String, Object> parseArguments(String json) {
+        if (json == null || json.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> arguments = objectMapper.readValue(json, new TypeReference<Map<String, Object>>() {
+            });
+            return arguments == null ? Map.of() : arguments;
+        } catch (Exception e) {
+            log.warn("agent_step入参JSON解析失败，按空对象返回，error={}", e.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     /**

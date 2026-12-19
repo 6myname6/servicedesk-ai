@@ -113,10 +113,10 @@
 
 ### Implementation for User Story 3
 
-- [ ] T036 [P] [US3] 新建 `backend/src/main/java/com/servicedesk/vo/AgentRunVO.java`（`runId/goal/status/stepCount/totalTokens/latencyMs/answer/citations/steps`，对齐附录 A.16）与 `backend/src/main/java/com/servicedesk/vo/AgentStepVO.java`（`stepNo/type/toolName/arguments/resultSummary/status/latencyMs`，对齐 A.16.1）：`citations` 解析 `agent_run.citations` JSON 为引用列表（无则空数组），`arguments` 解析 JSON 为对象，字段名与接口文档逐项一致
-- [ ] T037 [US3] 修改 `backend/src/main/java/com/servicedesk/service/ai/AgentService.java` 与 `impl/AgentServiceImpl.java` 增加 `getRun(Long runId)`：按当前租户查 `agent_run`，不存在或非发起人且非 `ADMIN` 统一返回同一「运行不存在」404；按 `step_no` 正序查 `agent_step` 并装配；0 步记录返回 `steps=[]`、`answer` 为固定拒答、`citations=[]`；新建 `backend/src/main/java/com/servicedesk/controller/AgentRunController.java` 提供 `GET /ai/runs/{runId}`（接口文档 7.6）
-- [ ] T038 [P] [US3] 新建 `backend/src/test/java/com/servicedesk/controller/AgentRunControllerTest.java` 与 `backend/src/test/java/com/servicedesk/service/ai/agent/AgentRunQueryIntegrationTest.java`：发起人可查、管理员可查任意用户运行、非管理员查他人运行与不存在运行返回同一 404、步骤按序且字段齐全、0 步短路记录可回放、跨租户不可见
-- [ ] T039 [US3] 运行 `cd backend && mvn -Dtest="AgentRunControllerTest,AgentRunQueryIntegrationTest" test`，确认阶段 5 通过并贴出输出
+- [x] T036 [P] [US3] 新建 `backend/src/main/java/com/servicedesk/vo/AgentRunVO.java`（`runId/goal/status/stepCount/totalTokens/latencyMs/answer/citations/steps`，对齐附录 A.16）与 `backend/src/main/java/com/servicedesk/vo/AgentStepVO.java`（`stepNo/type/toolName/arguments/resultSummary/status/latencyMs`，对齐 A.16.1）：`citations` 解析 `agent_run.citations` JSON 为引用列表（无则空数组），`arguments` 解析 JSON 为对象，字段名与接口文档逐项一致
+- [x] T037 [US3] 修改 `backend/src/main/java/com/servicedesk/service/ai/AgentService.java` 与 `impl/AgentServiceImpl.java` 增加 `getRun(Long runId)`：按当前租户查 `agent_run`，不存在或非发起人且非 `ADMIN` 统一返回同一「运行不存在」404；按 `step_no` 正序查 `agent_step` 并装配；0 步记录返回 `steps=[]`、`answer` 为固定拒答、`citations=[]`；新建 `backend/src/main/java/com/servicedesk/controller/AgentRunController.java` 提供 `GET /ai/runs/{runId}`（接口文档 7.6）
+- [x] T038 [P] [US3] 新建 `backend/src/test/java/com/servicedesk/controller/AgentRunControllerTest.java` 与 `backend/src/test/java/com/servicedesk/service/ai/agent/AgentRunQueryIntegrationTest.java`：发起人可查、管理员可查任意用户运行、非管理员查他人运行与不存在运行返回同一 404、步骤按序且字段齐全、0 步短路记录可回放、跨租户不可见
+- [x] T039 [US3] 运行 `cd backend && mvn -Dtest="AgentRunControllerTest,AgentRunQueryIntegrationTest" test`，确认阶段 5 通过并贴出输出
 
 **Checkpoint**: 轨迹回放接口与权限口径可独立验证。
 
