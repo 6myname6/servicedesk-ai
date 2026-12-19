@@ -352,8 +352,10 @@ class AgentRunnerTest {
      * @return 编排器实例
      */
     private AgentRunner newRunner(AiProperties properties, Clock clock) {
-        return new AgentRunner(aiGateway, agentToolRegistry, agentRunRecorder, agentConfirmTokenStore, promptLoader,
-                properties, objectMapper, clock);
+        AgentToolCallHandler toolCallHandler = new AgentToolCallHandler(agentToolRegistry, agentConfirmTokenStore,
+                objectMapper);
+        return new AgentRunner(aiGateway, toolCallHandler, agentRunRecorder, promptLoader, properties, objectMapper,
+                clock);
     }
 
     /**

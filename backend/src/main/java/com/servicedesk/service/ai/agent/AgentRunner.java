@@ -5,7 +5,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -14,10 +13,7 @@ import java.util.stream.Collectors;
 import org.springframework.stereotype.Component;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.servicedesk.common.api.AiAgentMessage;
 import com.servicedesk.common.api.AiCallContext;
 import com.servicedesk.common.api.AiToolCall;
@@ -34,8 +30,6 @@ import com.servicedesk.entity.enums.AgentStepType;
 import com.servicedesk.entity.enums.AiScene;
 import com.servicedesk.service.ai.AiGateway;
 import com.servicedesk.service.ai.agent.tool.AgentToolContext;
-import com.servicedesk.service.ai.agent.tool.AgentToolRegistry;
-import com.servicedesk.service.ai.agent.tool.AgentToolResult;
 import com.servicedesk.service.ai.impl.AgentRunRecorder;
 import com.servicedesk.service.ai.impl.PromptLoader;
 import com.servicedesk.vo.AgentPendingActionVO;
@@ -57,7 +51,7 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>
  * IO 与依赖：每次循环 1 次模型调用，每个工具调用 1 次工具执行与 1 次步骤落库；依赖
- * {@link AiGateway}、{@link AgentToolRegistry}、{@link AgentRunRecorder}、{@link PromptLoader}、
+ * {@link AiGateway}、{@link AgentToolCallHandler}、{@link AgentRunRecorder}、{@link PromptLoader}、
  * {@link AiProperties}、{@link ObjectMapper} 与 {@link Clock}。不依赖任何业务 Service。
  * </p>
  *
@@ -83,9 +77,6 @@ public class AgentRunner {
     /** 早期步骤折叠后的保留长度（字符数） */
     private static final int FOLD_SUMMARY_LENGTH = 120;
 
-    /** 工具结果截断标记 */
-    private static final String TRUNCATED_MARKER = "…（结果已截断）";
-
     /** 早期步骤折叠标记 */
     private static final String FOLDED_MARKER = "…（已折叠）";
 
@@ -101,14 +92,11 @@ public class AgentRunner {
     /** AI 网关，统一超时、降级与 llm_call 计量 */
     private final AiGateway aiGateway;
 
-    /** 工具注册表，负责按角色裁剪、参数校验与派发 */
-    private final AgentToolRegistry agentToolRegistry;
+    /** 工具调用处理器：提供工具清单、校验入参、派发只读工具与挂起写工具 */
+    private final AgentToolCallHandler agentToolCallHandler;
 
     /** 运行与步骤落库记录器 */
     private final AgentRunRecorder agentRunRecorder;
-
-    /** 写操作确认令牌存储，负责签发一次性确认凭证 */
-    private final AgentConfirmTokenStore agentConfirmTokenStore;
 
     /** 提示词装载器，读取 prompts/agent.md 的 system 段 */
     private final PromptLoader promptLoader;
@@ -249,7 +237,7 @@ public class AgentRunner {
             int resultMaxLength = config.toolResultMaxLength() <= 0 ? DEFAULT_TOOL_RESULT_MAX_LENGTH
                     : config.toolResultMaxLength();
             Instant deadline = clock.instant().plus(config.wallClock());
-            List<AiToolSpec> toolSpecs = agentToolRegistry.listSpecs(input.operator());
+            List<AiToolSpec> toolSpecs = agentToolCallHandler.listSpecs(input.operator());
             List<AiAgentMessage> messages = new ArrayList<>();
             messages.add(AiAgentMessage.user(input.rewrittenGoal() == null ? "" : input.rewrittenGoal()));
 
@@ -326,8 +314,15 @@ public class AgentRunner {
                                 input.runId(), stepNo, totalTokens, startNanos, citations);
                     }
                     stepNo++;
-                    ToolCallResolution resolution = processToolCall(input, call, stepNo, citations, citationKeys,
-                            resultMaxLength);
+                    AgentToolContext toolContext = new AgentToolContext(input.tenant().tenantId(), input.runId(),
+                            stepNo, input.operator());
+                    AgentToolCallHandler.ToolCallResolution resolution = agentToolCallHandler.handle(call,
+                            toolContext, resultMaxLength);
+                    for (CitationVO citation : resolution.citations()) {
+                        if (citation.getChunkId() == null || citationKeys.add(citation.getChunkId())) {
+                            citations.add(citation);
+                        }
+                    }
                     agentRunRecorder.appendStep(input.runId(), stepNo, AgentStepType.TOOL, call.name(),
                             resolution.argumentsJson(), resolution.observation(), resolution.status(),
                             resolution.latencyMs());
@@ -356,116 +351,6 @@ public class AgentRunner {
         } finally {
             restoreContext(previousTenantId, previousTenantType, previousTenantCode, previousUser);
         }
-    }
-
-    /**
-     * 解析、校验并执行单次工具调用。
-     *
-     * <p>
-     * 非法 JSON、参数校验失败均返回 {@code FAILED} 观察结果且不抛异常；角色不足由注册表返回
-     * {@code BLOCKED}；写工具先经注册表预校验并生成影响说明，通过后签发确认令牌并返回待确认动作，
-     * 绝不直接执行写库；预校验失败时把拒绝原因作为 observation 回传模型。只读工具成功且带
-     * 结构化引用时按 chunkId 去重后收入汇总列表。
-     * </p>
-     *
-     * @param input         运行入参
-     * @param call          模型请求的工具调用
-     * @param toolStepNo    本次工具步骤序号
-     * @param citations     引用汇总列表，命中时追加
-     * @param citationKeys  已收录引用的去重键
-     * @param resultMaxLength 工具结果摘要长度上限
-     * @return 工具调用处理结果
-     */
-    private ToolCallResolution processToolCall(RunInput input, AiToolCall call, int toolStepNo,
-            List<CitationVO> citations, Set<String> citationKeys, int resultMaxLength) {
-        JsonNode argumentsNode;
-        String argumentsJson = null;
-        String rawArguments = call.arguments();
-        try {
-            if (rawArguments == null || rawArguments.isBlank()) {
-                argumentsNode = objectMapper.createObjectNode();
-            } else {
-                argumentsNode = objectMapper.readTree(rawArguments);
-            }
-            if (argumentsNode != null && !argumentsNode.isNull()) {
-                argumentsJson = argumentsNode.toString();
-            }
-        } catch (JsonProcessingException e) {
-            return new ToolCallResolution(AgentStepStatus.FAILED, null,
-                    "参数校验失败（400）：工具入参不是合法 JSON", 0L, null, null);
-        }
-        AgentToolRegistry.ValidatedToolCall validated = agentToolRegistry.validateAndNormalize(call.name(),
-                argumentsNode);
-        if (!validated.isValid()) {
-            return new ToolCallResolution(AgentStepStatus.FAILED, argumentsJson,
-                    "参数校验失败（400）：" + validated.error(), 0L, null, null);
-        }
-        AgentToolContext toolContext = new AgentToolContext(input.tenant().tenantId(), input.runId(), toolStepNo,
-                input.operator());
-        if (validated.tool().isWrite()) {
-            return prepareWriteToolCall(input, call, toolContext, validated, resultMaxLength);
-        }
-        long toolStart = System.nanoTime();
-        AgentToolResult result;
-        try {
-            result = agentToolRegistry.execute(call.name(), toolContext, validated.arguments());
-        } catch (RuntimeException e) {
-            log.error("Agent工具执行异常，runId={}，stepNo={}，tool={}", input.runId(), toolStepNo, call.name(), e);
-            result = AgentToolResult.failed("工具执行失败，请稍后重试。", "工具执行异常");
-        }
-        long toolLatency = elapsedMs(toolStart);
-        if (result.status() == AgentStepStatus.OK && result.structured() instanceof List<?> structured) {
-            for (Object item : structured) {
-                if (item instanceof CitationVO citation
-                        && (citation.getChunkId() == null || citationKeys.add(citation.getChunkId()))) {
-                    citations.add(citation);
-                }
-            }
-        }
-        String observation = truncate(result.summary(), resultMaxLength);
-        return new ToolCallResolution(result.status(), validated.arguments().toString(), observation, toolLatency,
-                null, null);
-    }
-
-    /**
-     * 处理写工具调用：预校验通过后签发一次性确认令牌并返回待确认动作，不执行写库。
-     *
-     * @param input           运行入参
-     * @param call            模型请求的工具调用
-     * @param toolContext     工具执行上下文
-     * @param validated       已通过参数校验的工具调用
-     * @param resultMaxLength 工具结果摘要长度上限
-     * @return 工具调用处理结果；待确认时携带待确认动作与令牌
-     */
-    private ToolCallResolution prepareWriteToolCall(RunInput input, AiToolCall call, AgentToolContext toolContext,
-            AgentToolRegistry.ValidatedToolCall validated, int resultMaxLength) {
-        long prepareStart = System.nanoTime();
-        AgentToolResult prepared = agentToolRegistry.prepare(call.name(), toolContext, validated.arguments());
-        long prepareLatency = elapsedMs(prepareStart);
-        if (prepared.status() != AgentStepStatus.OK) {
-            return new ToolCallResolution(prepared.status(), validated.arguments().toString(),
-                    truncate(prepared.summary(), resultMaxLength), prepareLatency, null, null);
-        }
-        String confirmToken;
-        try {
-            confirmToken = agentConfirmTokenStore.issue(input.runId(), call.name(), validated.arguments());
-        } catch (RuntimeException e) {
-            log.error("Agent确认令牌签发失败，runId={}，stepNo={}，tool={}", input.runId(), toolContext.stepNo(),
-                    call.name(), e);
-            return new ToolCallResolution(AgentStepStatus.FAILED, validated.arguments().toString(),
-                    "确认流程暂不可用，请稍后重试", prepareLatency, null, null);
-        }
-        Map<String, Object> argumentsMap = objectMapper.convertValue(validated.arguments(),
-                new TypeReference<Map<String, Object>>() {
-                });
-        AgentPendingActionVO pendingAction = AgentPendingActionVO.builder()
-                .toolName(call.name())
-                .arguments(argumentsMap)
-                .summary(prepared.summary())
-                .build();
-        String observation = truncate("等待人工确认：" + prepared.summary(), resultMaxLength);
-        return new ToolCallResolution(AgentStepStatus.OK, validated.arguments().toString(), observation,
-                prepareLatency, pendingAction, confirmToken);
     }
 
     /**
@@ -519,23 +404,6 @@ public class AgentRunner {
             return stripped;
         }
         return stripped.substring(0, FOLD_SUMMARY_LENGTH) + FOLDED_MARKER;
-    }
-
-    /**
-     * 按上限截断工具结果摘要并追加截断标记。
-     *
-     * @param text      原摘要，可为 null
-     * @param maxLength 上限长度，须为正数
-     * @return 截断后的摘要
-     */
-    private String truncate(String text, int maxLength) {
-        if (text == null) {
-            return "";
-        }
-        if (maxLength <= 0 || text.length() <= maxLength) {
-            return text;
-        }
-        return text.substring(0, maxLength) + TRUNCATED_MARKER;
     }
 
     /**
@@ -622,17 +490,4 @@ public class AgentRunner {
         }
     }
 
-    /**
-     * 单次工具调用的处理结果。
-     *
-     * @param status        步骤状态：OK / FAILED / BLOCKED
-     * @param argumentsJson 归一化后的入参 JSON，非法 JSON 时为 null
-     * @param observation   回填模型并落库的观察摘要
-     * @param latencyMs     工具预处理或执行耗时（毫秒）
-     * @param pendingAction 待确认动作，仅挂起写工具时有值
-     * @param confirmToken  一次性确认令牌，仅挂起写工具时有值
-     */
-    private record ToolCallResolution(AgentStepStatus status, String argumentsJson, String observation,
-            long latencyMs, AgentPendingActionVO pendingAction, String confirmToken) {
-    }
 }
