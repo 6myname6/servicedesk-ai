@@ -187,6 +187,44 @@ public class AgentToolRegistry {
     }
 
     /**
+     * 写工具挂起前的预校验与影响说明生成。
+     *
+     * <p>
+     * 与 {@link #execute} 共用同一套角色校验：角色不足返回 {@code BLOCKED}，不调用工具；
+     * 工具预校验抛出非预期异常时捕获并转为 {@code FAILED}，不向调用方抛 500。
+     * 本方法不写库，只用于决定是否签发确认令牌。
+     * </p>
+     *
+     * @param toolName  工具名，应为已通过校验的写工具
+     * @param context   工具执行上下文，不能为空
+     * @param arguments 已校验并归一化的入参 JSON 对象
+     * @return 预校验结果，非 null；OK 时 summary 为影响说明
+     */
+    public AgentToolResult prepare(String toolName, AgentToolContext context, JsonNode arguments) {
+        Objects.requireNonNull(context, "工具执行上下文不能为空");
+        AgentTool tool = toolName == null ? null : tools.get(toolName);
+        if (tool == null) {
+            return AgentToolResult.failed("未找到工具：" + toolName, "未知工具");
+        }
+        Role role = Role.from(context.operator().role());
+        if (!tool.allowedRoles().contains(role)) {
+            log.warn("Agent写工具角色不足被拦截，tool={}，role={}，runId={}", toolName, role, context.runId());
+            return AgentToolResult.blocked("当前角色无权使用工具 " + toolName, "角色权限不足");
+        }
+        try {
+            AgentToolResult result = tool.prepare(context, arguments);
+            if (result == null) {
+                log.error("Agent写工具预校验返回空结果，tool={}，runId={}", toolName, context.runId());
+                return AgentToolResult.failed("工具预校验失败，请稍后重试", "工具预校验结果为空");
+            }
+            return result;
+        } catch (RuntimeException e) {
+            log.error("Agent写工具预校验异常，tool={}，runId={}", toolName, context.runId(), e);
+            return AgentToolResult.failed("工具预校验失败，请稍后重试", "工具预校验异常");
+        }
+    }
+
+    /**
      * 派发一次工具调用。
      *
      * <p>

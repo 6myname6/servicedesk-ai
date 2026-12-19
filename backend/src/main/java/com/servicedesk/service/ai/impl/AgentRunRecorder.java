@@ -155,6 +155,71 @@ public class AgentRunRecorder {
     }
 
     /**
+     * 按主键查询运行记录，租户条件由持久层租户拦截器注入。
+     *
+     * @param runId 运行 ID，可为 null
+     * @return 运行记录；不存在或跨租户不可见时返回 null
+     */
+    public AgentRun findRun(Long runId) {
+        if (runId == null) {
+            return null;
+        }
+        return agentRunMapper.selectById(runId);
+    }
+
+    /**
+     * 确认执行前抢占运行：把状态从 {@code NEED_CONFIRM} 条件更新为 {@code RUNNING}。
+     *
+     * <p>
+     * 条件更新是并发确认幂等的数据库兜底：同一运行同时收到多个确认时只有影响行数为 1 的
+     * 请求获得执行权，其余按已处理拒绝；不新增表或列。
+     * </p>
+     *
+     * @param runId 运行 ID，可为 null
+     * @return true 表示抢占成功；false 表示运行已执行、已取消或状态不符
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean claimConfirmExecution(Long runId) {
+        if (runId == null) {
+            return false;
+        }
+        int updated = agentRunMapper.update(null, new LambdaUpdateWrapper<AgentRun>()
+                .eq(AgentRun::getId, runId)
+                .eq(AgentRun::getTenantId, TenantContext.getRequiredId())
+                .eq(AgentRun::getStatus, AgentRunStatus.NEED_CONFIRM.name())
+                .set(AgentRun::getStatus, AgentRunStatus.RUNNING.name()));
+        return updated == 1;
+    }
+
+    /**
+     * 取消待确认运行：把状态从 {@code NEED_CONFIRM} 条件更新为 {@code FAILED}。
+     *
+     * <p>
+     * 与确认执行互斥：并发取消或确认时只有一方能更新成功；通过
+     * {@link LambdaUpdateWrapper#set} 显式写入回答与失败原因，不修改已有引用。
+     * </p>
+     *
+     * @param runId        运行 ID，可为 null
+     * @param answer       取消后的可读回答
+     * @param errorMessage 取消原因摘要
+     * @return true 表示取消成功；false 表示运行已执行或状态不符
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public boolean cancelPendingRun(Long runId, String answer, String errorMessage) {
+        if (runId == null) {
+            return false;
+        }
+        int updated = agentRunMapper.update(null, new LambdaUpdateWrapper<AgentRun>()
+                .eq(AgentRun::getId, runId)
+                .eq(AgentRun::getTenantId, TenantContext.getRequiredId())
+                .eq(AgentRun::getStatus, AgentRunStatus.NEED_CONFIRM.name())
+                .set(AgentRun::getStatus, AgentRunStatus.FAILED.name())
+                .set(AgentRun::getAnswer, answer)
+                .set(AgentRun::getErrorMessage, truncate(errorMessage, ERROR_MESSAGE_MAX_LENGTH)));
+        return updated == 1;
+    }
+
+    /**
      * 更新运行的终态或待确认状态与汇总信息。
      *
      * <p>

@@ -68,6 +68,23 @@ public interface AgentTool {
     Set<Role> allowedRoles();
 
     /**
+     * 写工具挂起前预校验并生成人类可读影响说明。
+     *
+     * <p>
+     * 只对写工具在签发确认令牌前调用，禁止写库：返回 {@code OK} 时 {@code summary} 作为待确认卡片
+     * 的影响说明；返回 {@code FAILED} 或 {@code BLOCKED} 时说明不进入确认环节，摘要作为
+     * observation 回传模型。只读工具不调用本方法。
+     * </p>
+     *
+     * @param context   工具执行上下文，提供租户、运行与当前登录用户快照
+     * @param arguments 已校验并丢弃身份参数后的入参 JSON 对象
+     * @return 预校验结果；默认返回通用的待确认说明
+     */
+    default AgentToolResult prepare(AgentToolContext context, JsonNode arguments) {
+        return AgentToolResult.ok("即将执行写操作：" + name());
+    }
+
+    /**
      * 执行工具。
      *
      * @param context   工具执行上下文，提供租户、运行与当前登录用户快照
