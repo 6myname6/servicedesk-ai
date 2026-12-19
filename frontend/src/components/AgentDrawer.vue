@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { clearRagMemory, listRagMessages, listRagSessions, ragChatStream } from '@/api/ai'
 import { TIMEOUT_CODE } from '@/api/http'
-import PrototypeBadge from '@/components/PrototypeBadge.vue'
+import AgentWorkPane from '@/components/AgentWorkPane.vue'
 import RobotAvatar from '@/components/RobotAvatar.vue'
 import { formatShortDateTime } from '@/utils/format'
 
@@ -530,7 +530,10 @@ onBeforeUnmount(() => {
           </span>
           <div class="agent__head-text">
             <strong>AI 坐席</strong>
-            <em><i class="agent__online"></i>对话模式 · 流式知识库问答</em>
+            <em>
+              <i class="agent__online"></i>
+              {{ activeTab === 'work' ? '工作模式 · 工具调用与人工确认' : '对话模式 · 流式知识库问答' }}
+            </em>
           </div>
           <el-button text class="agent__close" @click="visible = false">
             <el-icon><Close /></el-icon>
@@ -702,13 +705,9 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <!-- 工作页签：后端 7.4 ~ 7.6 尚未接入，占位保留页签结构与状态隔离 -->
+        <!-- 工作页签：工具调用、待确认卡片与运行轨迹；常驻挂载，关闭抽屉不中止进行中的运行 -->
         <div v-show="activeTab === 'work'" class="agent__pane agent__work">
-          <div class="work-placeholder">
-            <PrototypeBadge text="待接入" />
-            <strong>工作模式尚未接入</strong>
-            <p>工具调用（查工单、查知识、建工单）依赖接口 7.4 ~ 7.6，将在工作模式后端完成后接入；当前请使用「对话」页签进行知识库问答。</p>
-          </div>
+          <AgentWorkPane :visible="visible" />
         </div>
       </div>
     </el-drawer>
@@ -1248,32 +1247,9 @@ onBeforeUnmount(() => {
   color: var(--sd-text-muted);
 }
 
-/* 工作页签占位 */
+/* 工作页签：内容由 AgentWorkPane 承担，这里只保留页签切换不丢内容的容器定位 */
 .agent__work {
-  align-items: center;
-  justify-content: center;
-}
-
-.work-placeholder {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 24px 18px;
-  text-align: center;
-  color: var(--sd-text-secondary);
-}
-
-.work-placeholder strong {
-  font-size: 13px;
-  color: var(--sd-text);
-}
-
-.work-placeholder p {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.8;
-  color: var(--sd-text-muted);
+  min-height: 0;
 }
 </style>
 

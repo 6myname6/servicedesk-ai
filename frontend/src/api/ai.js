@@ -304,3 +304,43 @@ export function listRagMessages(conversationId) {
 export function clearRagMemory() {
   return http.delete('/ai/rag/memory', { silent: true })
 }
+
+/**
+ * 提交自然语言目标并发起一次 Agent 工作模式运行（接口文档 7.4）。
+ *
+ * <p>非流式结构化返回；服务端整次运行墙钟上限 60 秒，前端等待上限取 70 秒与之对齐。
+ * 标记 silent：失败原因由工作页签自行展示并给出重试入口。</p>
+ *
+ * @param {{message: string, conversationId?: string}} payload 工作模式入参，message 必填 ≤2000 字
+ * @returns {Promise<{runId: number, status: string, answer: string, citations: object[], pendingAction?: object, confirmToken?: string}>}
+ *          运行结果：状态、最终回答/可读原因、知识引用；待确认时附带待确认动作与一次性确认令牌
+ */
+export function agentChat(payload) {
+  return http.post('/ai/agent/chat', payload, { silent: true, timeout: AI_TIMEOUT })
+}
+
+/**
+ * 确认或取消待执行的写操作（接口文档 7.5）。
+ *
+ * <p>确认凭证一次性、5 分钟过期、绑定发起人；重复确认、过期、他人使用由后端返回可读错误码。
+ * 前端等待上限与服务端写工具执行时长对齐，取 70 秒。</p>
+ *
+ * @param {{runId: number, confirmToken: string, approved: boolean}} payload 确认入参，approved=true 执行 / false 取消
+ * @returns {Promise<{runId: number, status: string, answer: string}>} 运行终态与执行结果说明
+ */
+export function agentConfirm(payload) {
+  return http.post('/ai/agent/confirm', payload, { silent: true, timeout: AI_TIMEOUT })
+}
+
+/**
+ * 查询一次 Agent 运行的轨迹详情（接口文档 7.6）。
+ *
+ * <p>仅运行发起人与管理员可查看，其他用户与不存在的运行统一返回 404。</p>
+ *
+ * @param {number|string} runId 运行 ID
+ * @returns {Promise<{runId: number, goal: string, status: string, stepCount: number, totalTokens: number, latencyMs: number, answer: string, citations: object[], steps: object[]}>}
+ *          运行详情与按步序号正序排列的步骤明细，字段见接口文档附录 A.16
+ */
+export function getAgentRun(runId) {
+  return http.get(`/ai/runs/${encodeURIComponent(runId)}`, { silent: true })
+}
