@@ -55,7 +55,7 @@ class AiModelConfigTest {
     assertThat(properties.timeout().classify()).isEqualTo(Duration.ofSeconds(60));
     assertThat(properties.timeout().suggest()).isEqualTo(Duration.ofSeconds(60));
     assertThat(properties.timeout().rag()).isEqualTo(Duration.ofSeconds(60));
-    assertThat(properties.timeout().agentStep()).isEqualTo(Duration.ofSeconds(60));
+    assertThat(properties.timeout().agentStep()).isEqualTo(Duration.ofSeconds(20));
     assertThat(properties.classify().confidenceThreshold()).isEqualTo(0.65);
 
     assertThat(chatModel).isNotNull();
